@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="文心一言">
+  <defs>
+    <linearGradient id="wx-a" x1="8" y1="4" x2="40" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4B8CFF"/>
+      <stop offset="0.55" stop-color="#2E5BFF"/>
+      <stop offset="1" stop-color="#1E3FC8"/>
+    </linearGradient>
+    <linearGradient id="wx-b" x1="16" y1="12" x2="32" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="1" stop-color="#DCE8FF" stop-opacity="0.92"/>
+    </linearGradient>
+  </defs>
+  <path d="M24 3.4 41.2 13.1v19.6L24 42.6 6.8 32.7V13.1z" fill="url(#wx-a)"/>
+  <path d="M24 5.6 39.2 14.3v17.2L24 40.4 8.8 31.5V14.3z" fill="none" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="1.2"/>
+  <path d="M15.4 17.2h17.2" stroke="url(#wx-b)" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M24 17.2v13.4" stroke="url(#wx-b)" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M17.6 30.6 24 24.2l6.4 6.4" stroke="url(#wx-b)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

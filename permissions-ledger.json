@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "extensionVersion": "2.0.0",
+  "updatedAt": "2026-12-16",
+  "permissions": [
+    {
+      "id": "storage",
+      "title": { "zh-CN": "本地存储", "en-US": "Local storage" },
+      "purpose": {
+        "zh-CN": "保存设置、布局、便签、待办、提醒、壁纸元数据、音乐列表元信息与加密搜索历史。",
+        "en-US": "Stores settings, layout, notes, to-dos, reminders, wallpaper metadata, music metadata and encrypted search history."
+      }
+    },
+    {
+      "id": "unlimitedStorage",
+      "title": { "zh-CN": "不限本地配额", "en-US": "Unlimited local quota" },
+      "purpose": {
+        "zh-CN": "保存多张背景图与多段视频壁纸的元数据与 IndexedDB Blob，避免配额受限导致配置写不进去。",
+        "en-US": "Keeps wallpaper metadata and IndexedDB blobs from hitting storage quotas."
+      }
+    },
+    {
+      "id": "favicon",
+      "title": { "zh-CN": "站点图标", "en-US": "Site favicons" },
+      "purpose": {
+        "zh-CN": "快捷启动通过浏览器内置 _favicon 接口读取站点图标，不访问其它站点、不联网抓取。",
+        "en-US": "Quick launch reads site icons through the built-in _favicon endpoint without contacting other sites."
+      }
+    }
+  ],
+  "optionalPermissions": [
+    {
+      "id": "geolocation",
+      "group": "weather",
+      "title": { "zh-CN": "定位", "en-US": "Location" },
+      "purpose": {
+        "zh-CN": "天气卡按当前经纬度取实时天气，只在用户点「允许定位」后申请。",
+        "en-US": "Lets the weather card use your current coordinates, requested only when you allow it."
+      },
+      "degrade": {
+        "zh-CN": "拒绝后仍按设置里的城市名查询天气，精度到市级。",
+        "en-US": "If denied, the weather card still works with the city name from settings."
+      }
+    },
+    {
+      "id": "downloads",
+      "group": "cards",
+      "title": { "zh-CN": "最近下载", "en-US": "Recent downloads" },
+      "purpose": {
+        "zh-CN": "最近下载卡读取浏览器下载记录、打开文件与下载文件夹。",
+        "en-US": "The downloads card reads recent downloads and opens files or the downloads folder."
+      },
+      "degrade": {
+        "zh-CN": "拒绝后卡片显示降级说明与「授权读取」按钮，其它卡片不受影响。",
+        "en-US": "If denied, the card shows a fallback notice and a grant button; other cards are unaffected."
+      }
+    },
+    {
+      "id": "tabs",
+      "group": "cards",
+      "title": { "zh-CN": "最近标签页", "en-US": "Recent tabs" },
+      "purpose": {
+        "zh-CN": "最近标签卡读取标签页标题与网址（打开新标签页本身不需要此权限）。",
+        "en-US": "The recent tabs card reads tab titles and URLs (opening new tabs does not need this)."
+      },
+      "degrade": {
+        "zh-CN": "拒绝后无法列出最近标签，卡片提供授权入口；搜索与多站同搜照常打开标签页。",
+        "en-US": "If denied, recent tabs cannot be listed; search and multi-site opening still work."
+      }
+    },
+    {
+      "id": "bookmarks",
+      "group": "cards",
+      "title": { "zh-CN": "书签", "en-US": "Bookmarks" },
+      "purpose": {
+        "zh-CN": "书签卡读取浏览器书签栏与其它书签，只读不改。",
+        "en-US": "The bookmarks card reads your bookmark tree without modifying it."
+      },
+      "degrade": {
+        "zh-CN": "拒绝后书签卡显示降级说明与「授权读取」按钮。",
+        "en-US": "If denied, the bookmarks card shows a fallback notice and a grant button."
+      }
+    },
+    {
+      "id": "topSites",
+      "group": "cards",
+      "title": { "zh-CN": "常去网站", "en-US": "Top sites" },
+      "purpose": {
+        "zh-CN": "常去网站卡读取浏览器统计的常访问站点。",
+        "en-US": "The top sites card reads the browser's most visited sites."
+      },
+      "degrade": {
+        "zh-CN": "拒绝后卡片用一组默认站点兜底，并提供授权入口。",
+        "en-US": "If denied, the card falls back to a built-in site list and offers a grant button."
+      }
+    },
+    {
+      "id": "scripting",
+      "group": "ai",
+      "title": { "zh-CN": "AI 网页桥接", "en-US": "AI web bridge" },
+      "purpose": {
+        "zh-CN": "按需注册 ai-bridge.js，把提示词与图片填进已授权的 AI 对话页并触发发送；不读取会话内容。",
+        "en-US": "Registers ai-bridge.js on demand to fill prompts and images into authorized AI chat pages; never reads conversations."
+      },
+      "tradeoff": {
+        "zh-CN": "设置页默认不再列出 10 个 AI 站点的常驻内容脚本（改为 optional_host_permissions + 动态注册），换来安装时更少的默认权限提示；代价是新增这一项可选权限，只在用户第一次用 AI 搜索时与对应站点一起申请。",
+        "en-US": "Trade-off: the 10 AI sites are no longer always-on content scripts (moved to optional_host_permissions + dynamic registration), which reduces default install warnings at the cost of one new optional permission requested together with the chosen site on first AI search."
+      },
+      "degrade": {
+        "zh-CN": "拒绝后仍会打开对应 AI 站点，但不会自动填词；卡片、搜索与多站同搜的网页引擎不受影响。",
+        "en-US": "If denied, the AI site still opens but is not auto-filled; cards, search and web multi-search keep working."
+      }
+    }
+  ],
+  "hostPermissions": [
+    {
+      "origin": "https://api.open-meteo.com/*",
+      "service": "Open-Meteo 天气",
+      "purpose": {
+        "zh-CN": "天气卡逐小时 / 7 日预报（只发送经纬度）。",
+        "en-US": "Hourly and 7-day weather forecasts (coordinates only)."
+      }
+    },
+    {
+      "origin": "https://geocoding-api.open-meteo.com/*",
+      "service": "Open-Meteo 地名检索",
+      "purpose": {
+        "zh-CN": "把设置里的城市名解析成经纬度。",
+        "en-US": "Resolves the city name in settings to coordinates."
+      }
+    },
+    {
+      "origin": "https://api.bigdatacloud.net/*",
+      "service": "BigDataCloud 逆地理",
+      "purpose": {
+        "zh-CN": "把定位得到的经纬度转成城市 / 街区名。",
+        "en-US": "Turns coordinates into a city or district label."
+      }
+    },
+    {
+      "origin": "https://api.bilibili.com/*",
+      "service": "哔哩哔哩",
+      "purpose": {
+        "zh-CN": "B 站卡的热门、稍后再看、历史与收藏夹数据（使用站点自身的登录态 cookie）。",
+        "en-US": "Bilibili card: popular, watch-later, history and favourites (uses the site's own cookies)."
+      }
+    },
+    {
+      "origin": "https://api.deepseek.com/*",
+      "service": "DeepSeek 余额",
+      "purpose": {
+        "zh-CN": "仅在 DeepSeek 卡填写 API Key 后读取余额；未填写时不显示余额、不生成模拟数据。",
+        "en-US": "Reads the balance only in live mode with an API key; demo mode never calls it."
+      }
+    }
+  ],
+  "optionalHostPermissions": [
+    { "origin": "https://chat.deepseek.com/*", "service": "DeepSeek 网页对话", "group": "ai", "targets": ["deepseek"], "purpose": { "zh-CN": "AI 搜索打开新会话并填入提示词。", "en-US": "Opens a new AI chat and fills the prompt." } },
+    { "origin": "https://www.doubao.com/*", "service": "豆包对话 / 工作模式", "group": "ai", "targets": ["doubao", "doubao-work"], "purpose": { "zh-CN": "AI 搜索打开新会话并填入提示词。", "en-US": "Opens a new AI chat and fills the prompt." } },
+    { "origin": "https://yiyan.baidu.com/*", "service": "文心一言", "group": "ai", "targets": ["wenxin"], "purpose": { "zh-CN": "AI 搜索打开新会话并填入提示词。", "en-US": "Opens a new AI chat and fills the prompt." } },
+    { "origin": "https://yuanbao.tencent.com/*", "service": "腾讯元宝", "group": "ai", "targets": ["yuanbao"], "purpose": { "zh-CN": "AI 搜索打开新会话并填入提示词。", "en-US": "Opens a new AI chat and fills the prompt." } },
+    { "origin": "https://www.kimi.com/*", "service": "Kimi", "group": "ai", "targets": ["kimi"], "purpose": { "zh-CN": "AI 搜索打开新会话并填入提示词。", "en-US": "Opens a new AI chat and fills the prompt." } },
+    { "origin": "https://kimi.com/*", "service": "Kimi（跳转域）", "group": "ai", "targets": ["kimi"], "purpose": { "zh-CN": "Kimi 站点跳转后的同源页面。", "en-US": "Kimi landing/redirect domain." } },
+    { "origin": "https://kimi.moonshot.cn/*", "service": "Kimi（旧域）", "group": "ai", "targets": ["kimi"], "purpose": { "zh-CN": "Kimi 旧域名跳转。", "en-US": "Legacy Kimi domain." } },
+    { "origin": "https://www.qianwen.com/*", "service": "通义千问", "group": "ai", "targets": ["qianwen"], "purpose": { "zh-CN": "AI 搜索打开新会话并填入提示词。", "en-US": "Opens a new AI chat and fills the prompt." } },
+    { "origin": "https://qianwen.com/*", "service": "通义千问（跳转域）", "group": "ai", "targets": ["qianwen"], "purpose": { "zh-CN": "千问站点跳转后的同源页面。", "en-US": "Qianwen redirect domain." } },
+    { "origin": "https://tongyi.aliyun.com/*", "service": "通义千问（旧域）", "group": "ai", "targets": ["qianwen"], "purpose": { "zh-CN": "通义旧域名跳转。", "en-US": "Legacy Tongyi domain." } },
+    { "origin": "https://lens.google.com/*", "service": "Google Lens", "group": "image", "providers": ["google-lens"], "purpose": { "zh-CN": "以图搜图上传图片并打开结果页，首次使用时申请。", "en-US": "Uploads the image for reverse image search on first use." } },
+    { "origin": "https://www.google.com/*", "service": "Google 结果页", "group": "image", "providers": ["google-lens"], "purpose": { "zh-CN": "Google Lens 在上传后跳转到 google.com 显示结果时使用。", "en-US": "Used when Google Lens redirects to google.com for results." } },
+    { "origin": "https://graph.baidu.com/*", "service": "百度识图", "group": "image", "providers": ["baidu-image"], "purpose": { "zh-CN": "以图搜图上传图片并打开结果页，首次使用时申请。", "en-US": "Uploads the image for Baidu image search on first use." } }
+  ],
+  "contentScripts": {
+    "id": "lg-ai-bridge",
+    "files": ["ai-bridge.js"],
+    "runAt": "document_start",
+    "registration": "dynamic",
+    "requiresPermissions": ["scripting"],
+    "origins": [
+      "https://chat.deepseek.com/*",
+      "https://www.doubao.com/*",
+      "https://yiyan.baidu.com/*",
+      "https://yuanbao.tencent.com/*",
+      "https://www.kimi.com/*",
+      "https://kimi.com/*",
+      "https://kimi.moonshot.cn/*",
+      "https://www.qianwen.com/*",
+      "https://qianwen.com/*",
+      "https://tongyi.aliyun.com/*"
+    ],
+    "purpose": {
+      "zh-CN": "仅在用户授权的 AI 站点注入 ai-bridge.js：读取一次性待发送记录，填入提示词 / 图片并触发发送，不读取会话内容。",
+      "en-US": "Injects ai-bridge.js only on AI sites the user authorized: reads a one-time pending record, fills the prompt/image and sends; never reads conversations."
+    },
+    "tradeoff": {
+      "zh-CN": "原本 10 个 AI 站点是安装即生效的静态 content script；现在改为 optional_host_permissions 按需授权 + chrome.scripting 动态注册。默认权限少了 10 个常驻站点，代价是新增可选权限 scripting（只在使用 AI 搜索时申请）。",
+      "en-US": "Trade-off: the 10 AI sites used to be static content scripts active after install. They are now optional_host_permissions granted on demand and registered dynamically via chrome.scripting. This removes 10 always-on sites from default permissions at the cost of the optional scripting permission, requested only on first AI search."
+    }
+  },
+  "networkEndpoints": [
+    { "origin": "https://api.open-meteo.com", "service": "Open-Meteo 天气", "endpoint": "/v1/forecast", "when": { "zh-CN": "天气卡加载时与每 15 分钟刷新", "en-US": "Weather card load and every 15 minutes" }, "data": { "zh-CN": "经纬度（不含设备标识）", "en-US": "Coordinates only" } },
+    { "origin": "https://geocoding-api.open-meteo.com", "service": "Open-Meteo 地名检索", "endpoint": "/v1/search", "when": { "zh-CN": "未定位或用户手动应用城市名时", "en-US": "When geolocation is unavailable or a city is applied" }, "data": { "zh-CN": "城市名关键词", "en-US": "City name keyword" } },
+    { "origin": "https://api.bigdatacloud.net", "service": "BigDataCloud 逆地理", "endpoint": "/data/reverse-geocode-client", "when": { "zh-CN": "定位成功后回填地名时", "en-US": "After a successful geolocation fix" }, "data": { "zh-CN": "经纬度", "en-US": "Coordinates" } },
+    { "origin": "https://api.bilibili.com", "service": "哔哩哔哩", "endpoint": "/x/web-interface/* · /x/v2/history/toview · /x/v3/fav/*", "when": { "zh-CN": "B 站卡刷新与切换热门 / 稍后再看 / 历史 / 收藏", "en-US": "Bilibili card refresh and tab switch" }, "data": { "zh-CN": "站点自身 cookie 与请求参数", "en-US": "Site's own cookies and request parameters" } },
+    { "origin": "https://api.deepseek.com", "service": "DeepSeek 余额", "endpoint": "/user/balance", "when": { "zh-CN": "仅已填写 API Key 时", "en-US": "Only when an API key is filled" }, "data": { "zh-CN": "Bearer API Key（只存本机）", "en-US": "Bearer API key stored locally" } },
+    { "origin": "https://chat.deepseek.com", "service": "DeepSeek 网页对话", "endpoint": "/", "when": { "zh-CN": "用户发起 AI 搜索并授权后打开", "en-US": "Opened after the user runs an AI search and grants access" }, "data": { "zh-CN": "一次性待发送的提示词 / 图片（本机传递，不经过扩展服务器）", "en-US": "One-time pending prompt/image passed locally" } },
+    { "origin": "https://www.doubao.com", "service": "豆包对话 / 工作模式", "endpoint": "/chat/", "when": { "zh-CN": "用户发起 AI 搜索并授权后打开", "en-US": "Opened after the user runs an AI search and grants access" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://yiyan.baidu.com", "service": "文心一言", "endpoint": "/", "when": { "zh-CN": "用户发起 AI 搜索并授权后打开", "en-US": "Opened after the user runs an AI search and grants access" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://yuanbao.tencent.com", "service": "腾讯元宝", "endpoint": "/", "when": { "zh-CN": "用户发起 AI 搜索并授权后打开", "en-US": "Opened after the user runs an AI search and grants access" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://www.kimi.com", "service": "Kimi", "endpoint": "/", "when": { "zh-CN": "用户发起 AI 搜索并授权后打开", "en-US": "Opened after the user runs an AI search and grants access" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://kimi.com", "service": "Kimi（跳转域）", "endpoint": "/", "when": { "zh-CN": "Kimi 跳转", "en-US": "Kimi redirect" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://kimi.moonshot.cn", "service": "Kimi（旧域）", "endpoint": "/", "when": { "zh-CN": "Kimi 旧域跳转", "en-US": "Legacy Kimi redirect" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://www.qianwen.com", "service": "通义千问", "endpoint": "/", "when": { "zh-CN": "用户发起 AI 搜索并授权后打开", "en-US": "Opened after the user runs an AI search and grants access" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://qianwen.com", "service": "通义千问（跳转域）", "endpoint": "/", "when": { "zh-CN": "千问跳转", "en-US": "Qianwen redirect" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://tongyi.aliyun.com", "service": "通义千问（旧域）", "endpoint": "/", "when": { "zh-CN": "通义旧域跳转", "en-US": "Legacy Tongyi redirect" }, "data": { "zh-CN": "同上", "en-US": "Same as above" } },
+    { "origin": "https://lens.google.com", "service": "Google Lens", "endpoint": "/upload", "when": { "zh-CN": "用户以图搜图选择 Google Lens 并授权后", "en-US": "When running reverse image search with Google Lens and granting access" }, "data": { "zh-CN": "用户主动选择的图片", "en-US": "The image the user chose" } },
+    { "origin": "https://www.google.com", "service": "Google 结果页", "endpoint": "/search · /url", "when": { "zh-CN": "Google Lens 跳转结果页时只在浏览器打开", "en-US": "Opened in a browser tab when Lens redirects" }, "data": { "zh-CN": "无扩展主动请求", "en-US": "No extension-originated request" } },
+    { "origin": "https://graph.baidu.com", "service": "百度识图", "endpoint": "/upload", "when": { "zh-CN": "用户以图搜图选择百度识图并授权后", "en-US": "When running reverse image search with Baidu and granting access" }, "data": { "zh-CN": "用户主动选择的图片", "en-US": "The image the user chose" } }
+  ],
+  "storage": [
+    { "location": "chrome.storage.local", "keys": ["lg.settings.v1"], "what": { "zh-CN": "设置、布局、单卡设置、便签、待办、倒计时、习惯、壁纸元数据与背景图 dataURL、天气坐标、DeepSeek Key、快捷入口", "en-US": "Settings, layout, per-card options, notes, to-dos, countdowns, habits, wallpaper metadata, weather coordinates, DeepSeek key, quick links" } },
+    { "location": "chrome.storage.local", "keys": ["lg.desk.v1"], "what": { "zh-CN": "提醒规则、喝水 / 心情 / 纪念日 / 动作按钮、每日一言与每日一词偏移、专注记录", "en-US": "Reminders, water/mood/anniversaries/action buttons, quote and word offsets, focus log" } },
+    { "location": "chrome.storage.local", "keys": ["lg.music.v1"], "what": { "zh-CN": "本地音乐列表元信息（名称、时长、播放模式、封面缩略图等）", "en-US": "Local music list metadata" } },
+    { "location": "chrome.storage.local", "keys": ["lg.history.cipher", "lg.history.key"], "what": { "zh-CN": "搜索历史密文（AES-GCM）与同存本机的密钥（静态保护，不防本机取密）", "en-US": "Encrypted search history (AES-GCM) and its locally stored key" } },
+    { "location": "chrome.storage.local", "keys": ["lg.aiPending.*"], "what": { "zh-CN": "AI 搜索的一次性待发送记录（读取或 5 分钟后清除）", "en-US": "One-time pending AI records and a one-off quick-link import flag" } },
+    { "location": "IndexedDB · liquidglass-media", "keys": ["backgrounds"], "what": { "zh-CN": "视频壁纸 Blob（最多 3 段）", "en-US": "Video wallpaper blobs (up to 3)" } },
+    { "location": "IndexedDB · liquidglass-music", "keys": ["tracks", "covers"], "what": { "zh-CN": "本地上传的音乐 / 视频文件 Blob 与封面", "en-US": "Locally added music/video blobs and covers" } },
+    { "location": "IndexedDB · liquidglass-local", "keys": ["entries"], "what": { "zh-CN": "用户主动添加的本地文件 / 文件夹句柄与文件快照", "en-US": "User-added local file/folder handles and snapshots" } }
+  ],
+  "license": {
+    "project": "MIT",
+    "file": "LICENSE",
+    "notices": "THIRD_PARTY_NOTICES.md"
+  }
+}

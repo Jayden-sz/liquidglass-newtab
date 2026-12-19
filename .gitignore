@@ -1,0 +1,20 @@
+# 依赖
+node_modules/
+
+# 构建产物（发布时单独打包，不入库）
+dist/
+
+# 测试截图与临时文件
+test/shots/
+*.log
+*.tmp
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+# 内部工单与审计产物（不随公开发布）
+工单/
+

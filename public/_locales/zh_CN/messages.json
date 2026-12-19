@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "LiquidGlass NewTab",
+    "description": "Extension name shown in the browser."
+  },
+  "extDescription": {
+    "message": "液态玻璃新标签页：透镜级通透玻璃、可拖拽卡片、多壁纸昼夜切换、本地音乐播放器、图标 SVG 化、AI 多站搜索与全屏专注光效。",
+    "description": "Extension description shown in the browser."
+  }
+}

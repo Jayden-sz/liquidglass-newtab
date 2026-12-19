@@ -1,0 +1,677 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ------------------------------------------------------------------
+   LiquidGlass 设计令牌
+   玻璃本身无色：颜色全部来自背景场景，玻璃只负责借光、折射、提高饱和。
+   ------------------------------------------------------------------ */
+:root {
+  --lg-ink: #0b1322;
+  --lg-ink-deep: #060a13;
+  --lg-accent: #e4b863;
+  --lg-accent-bright: #f3dca8;
+  /* 可配置字体色：默认藏青；暗底时由 App 自动提亮，保证可读 */
+  --lg-fg: #16233f;
+  --lg-fg-rgb: 22 35 63;
+
+  /* 由「背景自适应」动态写入，默认值对应深色夜景 */
+  --glass-alpha: 0.052;
+  --glass-blur: 6px;
+  --glass-sat: 180%;
+  --glass-border: 0.15;
+  --glass-scrim: 0.1;
+  --glass-shade: 0;
+
+  --ring: rgba(228, 184, 99, 0.72);
+
+  /* 物理曲线：所有过渡共用，避免各处缓动不一致 */
+  --spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring-out: cubic-bezier(0.22, 1.36, 0.36, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--lg-ink-deep);
+  color: rgb(var(--lg-fg-rgb));
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+/* 首帧遮罩：React 挂载后由 main.tsx 移除，避免白闪 */
+#boot-scrim {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(120% 120% at 20% 0%, #16233a 0%, #0b1322 45%, #060a13 100%);
+  z-index: 9999;
+  transition: opacity 0.45s ease-out;
+  pointer-events: none;
+}
+
+body.lg-ready #boot-scrim {
+  opacity: 0;
+}
+
+/* ---------------------------- 玻璃材质 ---------------------------- */
+.glass {
+  position: relative;
+  background-color: rgba(255, 255, 255, calc(var(--glass-alpha) * var(--lg-card-glass, 1)));
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0) 46%),
+    linear-gradient(115deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 34%, rgba(255, 255, 255, 0.025) 58%, rgba(255, 255, 255, 0) 78%),
+    linear-gradient(180deg, rgba(8, 18, 38, var(--glass-shade)) 0%, rgba(8, 18, 38, var(--glass-shade)) 100%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(210%) brightness(1.04) contrast(1.03);
+  backdrop-filter: blur(var(--glass-blur)) saturate(210%) brightness(1.04) contrast(1.03);
+  border: 1px solid rgba(255, 255, 255, var(--glass-border));
+  box-shadow:
+    0 16px 40px rgba(3, 7, 18, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(2, 6, 16, 0.35);
+  /* 只过渡颜色与阴影：blur 半径变化会触发整层重绘 */
+  transition:
+    background-color 0.5s var(--spring),
+    border-color 0.5s var(--spring),
+    box-shadow 0.5s var(--spring);
+}
+
+/* 光标即光源：1px 边缘被鼠标位置点亮（iOS 早期的高光边） */
+.glass-lit::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: radial-gradient(
+    240px circle at var(--mx, 50%) var(--my, 0%),
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.22) 28%,
+    rgba(255, 255, 255, 0) 58%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 0.36s var(--spring);
+  pointer-events: none;
+}
+
+.glass-lit:hover::after,
+.glass-lit:focus-within::after {
+  opacity: 1;
+}
+
+/* 设置里关掉边缘反光后，画布内所有卡片统一熄灭 */
+.widget-canvas[data-edge-light='false'] .glass-lit::after {
+  opacity: 0 !important;
+}
+
+/* 玻璃内的一层透镜高光：不用 blur，只叠一层低透明度的光斑 */
+.glass-lens {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    70% 60% at var(--mx, 50%) var(--my, 0%),
+    rgba(255, 255, 255, 0.1),
+    rgba(255, 255, 255, 0) 62%
+  );
+  pointer-events: none;
+  transition: opacity 0.4s var(--spring);
+  opacity: 0;
+}
+
+.glass-lit:hover .glass-lens {
+  opacity: 1;
+}
+
+/* 失焦时不再切换玻璃材质：卡片的 3D 透视已经在外层被压平（transform-style: flat），
+   失焦只把倾斜角归零，backdrop-filter 与边缘高光保持原样，避免两套光效。 */
+
+/* 图片背景：深色字用浅色微光托底，浅色字用暗影托底；暗场不额外加阴影 */
+body[data-fg='light']:is([data-bg='image'], [data-bg='video']) .glass,
+body[data-fg='light']:is([data-bg='image'], [data-bg='video']) .glass a,
+body[data-fg='light']:is([data-bg='image'], [data-bg='video']) .glass p,
+body[data-fg='light']:is([data-bg='image'], [data-bg='video']) .glass span,
+body[data-fg='light']:is([data-bg='image'], [data-bg='video']) .glass textarea,
+body[data-fg='light']:is([data-bg='image'], [data-bg='video']) header {
+  text-shadow:
+    0 1px 3px rgba(3, 8, 18, 0.72),
+    0 0 1px rgba(3, 8, 18, 0.55);
+}
+
+body[data-fg='dark']:is([data-bg='image'], [data-bg='video']) .glass,
+body[data-fg='dark']:is([data-bg='image'], [data-bg='video']) header {
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.26);
+}
+
+/* 内发光：光从上方来 */
+.glass::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(120% 80% at 18% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 52%),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0) 58%);
+  pointer-events: none;
+}
+
+.glass-hover:hover {
+  background-color: rgba(255, 255, 255, calc((var(--glass-alpha) + 0.045) * var(--lg-card-glass, 1)));
+  border-color: rgba(255, 255, 255, calc(var(--glass-border) + 0.15));
+  box-shadow:
+    0 24px 64px rgba(3, 7, 18, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(2, 6, 16, 0.35);
+}
+
+/* 单卡外形：圆角与边框由卡片自己的设置覆盖，不影响其它卡 */
+[data-card-radius='custom'] .glass,
+[data-card-radius='custom'] .rounded-glass {
+  border-radius: var(--lg-card-radius, 24px);
+}
+
+[data-card-border='on'] .glass {
+  border-color: rgba(255, 255, 255, var(--glass-border));
+}
+
+[data-card-border='off'] .glass {
+  border-color: transparent;
+}
+
+/* 无边框卡片：不画线，只靠外阴影与顶部受光把边界“投”出来，融进背景 */
+.glass-borderless {
+  border-color: transparent;
+  box-shadow:
+    0 20px 54px rgba(3, 7, 18, 0.52),
+    0 2px 10px rgba(3, 7, 18, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+    inset 0 -1px 0 rgba(2, 6, 16, 0.3);
+}
+
+.glass-borderless.glass-hover:hover {
+  border-color: transparent;
+  box-shadow:
+    0 28px 70px rgba(3, 7, 18, 0.6),
+    0 4px 14px rgba(3, 7, 18, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+/* 无容器卡片：完全没有玻璃、没有边框、没有阴影，字直接落在背景上。
+   适合本来就干净的壁纸；对比度由 CardContrast 逐卡采样保证。 */
+.glass-bare,
+.glass-bare.glass-hover:hover {
+  background: none;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.glass-bare::before,
+.glass-bare::after,
+.glass-bare .glass-lens {
+  display: none;
+}
+
+/* 无容器时文字下面垫一层很轻的暗影，亮壁纸上也不会糊成一团 */
+body[data-card-frame='bare'] .widget-frame {
+  text-shadow: 0 1px 2px rgba(3, 8, 18, 0.22);
+}
+
+/* 提醒 / 专注完成：让其它卡片退后半步，把注意力留给中间那句话 */
+.widget-canvas > [data-widget] {
+  transition:
+    opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body[data-reminding='1'] .widget-canvas > [data-widget] {
+  opacity: 0.3;
+  filter: saturate(0.7);
+}
+
+body[data-focus-celebrating='1'] .widget-canvas > [data-widget]:not([data-widget^='focus']) {
+  opacity: 0.22;
+  filter: saturate(0.55);
+}
+
+/* 搜索栏属于“环境”，提醒/庆祝时一起退后，别抢中心那句话的注意力 */
+[data-dim-group='chrome'] {
+  transition:
+    opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body[data-reminding='1'] [data-dim-group='chrome'],
+body[data-focus-celebrating='1'] [data-dim-group='chrome'] {
+  opacity: 0.32;
+  filter: saturate(0.7);
+}
+
+/* 专注完成时，专注卡自己发光：不改变布局，只叠一层呼吸的描边 */
+body[data-focus-celebrating='1'] [data-widget^='focus'] .glass {
+  animation: lg-focus-glow 2.4s ease-in-out infinite;
+}
+
+@keyframes lg-focus-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(243, 220, 168, 0.18),
+      0 0 22px rgba(228, 184, 99, 0.14);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(243, 220, 168, 0.62),
+      0 0 46px rgba(228, 184, 99, 0.38);
+  }
+}
+
+/* 相框的缓慢推拉：26 秒一个来回，比呼吸还慢 */
+@keyframes lg-kenburns {
+  0% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.14) translate3d(-2.5%, -2%, 0);
+  }
+}
+
+/* 浮层（搜索联想 / 引擎菜单）：同样是液态玻璃，只多一层轻暗底保证文字可读 */
+.glass-pop {
+  position: absolute;
+  background-color: rgba(10, 17, 30, 0.18);
+  background-image:
+    radial-gradient(120% 100% at 12% 0%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 42%);
+  border-color: rgba(255, 255, 255, 0.2);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur, 6px) + 10px)) saturate(190%) brightness(1.04);
+  backdrop-filter: blur(calc(var(--glass-blur, 6px) + 10px)) saturate(190%) brightness(1.04);
+  box-shadow:
+    0 28px 70px rgba(2, 6, 14, 0.56),
+    0 2px 10px rgba(2, 6, 14, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* 快捷入口的按行吸附滚动：滚轮一次一行，右侧不画滚动条 */
+.quick-scroller {
+  scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.quick-item {
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+/* 卡片工具（复制）：默认完全不可见，只有鼠标停在卡片上才浮出来 */
+.widget-tools {
+  opacity: 0;
+  transform: translateY(6px) scale(0.92);
+  transition:
+    opacity 0.28s var(--spring),
+    transform 0.28s var(--spring);
+}
+
+.widget-frame:hover .widget-tools,
+.widget-tools:focus-within {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+/* 缩放时全局锁住光标与文本选择，拖到卡片外面也不会误选 */
+body[data-resizing='true'] {
+  cursor: nwse-resize;
+  user-select: none;
+}
+
+body[data-resizing='true'] * {
+  cursor: inherit !important;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* ---------------------------- 背景场景 ---------------------------- */
+.bg-image {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  transform: scale(1.02);
+  will-change: transform;
+}
+
+.light-well {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(0px);
+  will-change: transform;
+  pointer-events: none;
+}
+
+@keyframes drift-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+  }
+}
+
+@keyframes drift-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1.05);
+  }
+  50% {
+    transform: translate3d(-5%, -4%, 0) scale(1);
+  }
+}
+
+@keyframes drift-c {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.75;
+  }
+  40% {
+    transform: translate3d(3%, -6%, 0) scale(1.12);
+    opacity: 1;
+  }
+}
+
+/* 颗粒：消除塑料感，覆盖全屏，2% 透明度 */
+.grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.025;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ---------------------------- 交互细节 ---------------------------- */
+.focusable:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible,
+[role='option']:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+/* 扫光：悬停时一道高光掠过，纯 transform 不触发重排 */
+.sheen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.sheen::after {
+  content: '';
+  position: absolute;
+  top: -30%;
+  bottom: -30%;
+  width: 42%;
+  left: -60%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  transform: translate3d(0, 0, 0) skewX(-18deg);
+  transition: transform 0.7s ease-out;
+}
+
+.group:hover .sheen::after {
+  transform: translate3d(320%, 0, 0) skewX(-18deg);
+}
+
+/* 滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+/* 数字：等宽表格数字，跳动时不抖动 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.text-secondary {
+  color: rgb(var(--lg-fg-rgb) / 0.74);
+}
+
+.text-muted {
+  color: rgb(var(--lg-fg-rgb) / 0.55);
+}
+
+/* 滑块 */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #f7e7c4, var(--lg-accent));
+  box-shadow: 0 2px 10px rgba(228, 184, 99, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: transform 0.25s var(--spring);
+}
+
+input[type='range']:active::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+/* 音乐卡：黑胶只在播放时转，暂停会停在当前角度；均衡器同理 */
+@keyframes lg-vinyl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.lg-music-disc {
+  animation: lg-vinyl-spin 18s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+
+[data-music-playing='true'] .lg-music-disc {
+  animation-play-state: running;
+}
+
+@keyframes lg-eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.lg-eq span {
+  display: block;
+  width: 2px;
+  height: 11px;
+  border-radius: 999px;
+  transform-origin: bottom;
+  background: linear-gradient(180deg, #f3dca8, #e4b863);
+  opacity: 0.45;
+  animation: lg-eq-bounce 900ms ease-in-out infinite;
+  animation-play-state: paused;
+}
+
+.lg-eq[data-on='true'] span {
+  animation-play-state: running;
+  opacity: 0.85;
+}
+
+/* 减少动态效果：所有装饰动画降级为静态 */
+@media (prefers-reduced-motion: reduce) {
+  .light-well {
+    animation: none !important;
+  }
+  .sheen::after {
+    display: none;
+  }
+  .lg-music-disc,
+  .lg-eq span {
+    animation: none !important;
+  }
+}
+
+/* W4：Zen 专注视图——沿用当前空间/页布局，仅保留搜索、时钟、当前专注与待办 */
+.zen-mode [data-widget]:not([data-zen-core="true"]) { display: none !important; }
+.zen-mode [data-pager="true"] { display: none !important; }
+.zen-mode [data-zen-hide="true"] { display: none !important; }
+.zen-mode [data-command-hero="true"] { opacity: 0.92; }
+body[data-zen="true"] { --lg-zen-ring: 1; }
+
+/* W4：主题预设落入 body 数据属性，便于对比度与调试审计 */
+body[data-theme="gold-noir"] { --lg-theme-warm: 1; }
+body[data-theme="frost"] { --lg-theme-cool: 1; }
+body[data-prefers-contrast="more"] .glass { border-color: rgba(255,255,255,0.34); }
+
+/* W5-0 R4：浮层统一高不透明度面板，内部文字共享面板前景，对比度 ≥4.5:1 */
+.lg-panel {
+  /* 与 :root 一致使用空格分隔的 RGB 通道，保证 rgb(var(--lg-fg-rgb) / α) 合法（否则遮罩图标背景色会变透明） */
+  --lg-fg-rgb: var(--lg-panel-fg-rgb, 245 239 226);
+  color: rgb(var(--lg-panel-fg-rgb, 245 239 226));
+  background-color: var(--lg-panel-bg, rgba(10, 15, 26, 0.86));
+  border-color: var(--lg-panel-border, rgba(255, 255, 255, 0.16));
+  -webkit-backdrop-filter: blur(var(--lg-panel-blur, 20px)) saturate(1.2);
+  backdrop-filter: blur(var(--lg-panel-blur, 20px)) saturate(1.2);
+}
+.lg-panel-soft {
+  background-color: var(--lg-panel-soft, rgba(255, 255, 255, 0.07));
+  border-color: var(--lg-panel-border, rgba(255, 255, 255, 0.16));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .lg-panel {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--lg-panel-solid, #0A0F1A);
+  }
+}
+body[data-low-battery='true'] .lg-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: var(--lg-panel-solid, #0A0F1A);
+}
+/* W5-0 R7：编辑模式浮层靠近鼠标自动淡出避让（Tab 聚焦强制可见） */
+[data-edit-overlay] {
+  transition: opacity 160ms ease;
+}
+[data-edit-overlay][data-avoid='true'] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-edit-overlay] { transition: none; }
+}
+/* W5-0 R6：编辑模式搜索栏可拖动样式 */
+[data-edit-search='true'] [data-expanded='true'] {
+  box-shadow: 0 18px 48px rgba(3, 7, 18, 0.5), 0 0 0 1px rgba(243, 220, 168, 0.45);
+}
+body[data-prefers-contrast='more'] .lg-panel { border-width: 2px; }
+.lg-section-title {
+  background-color: var(--lg-panel-bg, rgba(10, 15, 26, 0.86));
+}
+.lg-panel.lg-panel-dark {
+  --lg-panel-bg: rgba(10, 15, 26, 0.9);
+  --lg-panel-fg-rgb: 245 239 226;
+  --lg-panel-border: rgba(255, 255, 255, 0.16);
+}
+/* W5 M1：进入/退出/交叉过渡动效（复用 CSS transition，不新增动画库） */
+@keyframes lg-bg-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes lg-pop-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes lg-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes lg-group-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.lg-bg-fade { animation: lg-bg-fade-in 480ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.lg-backdrop-in { animation: lg-backdrop-in 220ms ease-out both; }
+.lg-pop-in { animation: lg-pop-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.lg-group-in { animation: lg-group-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: background-color 300ms ease, color 300ms ease, border-color 300ms ease, fill 300ms ease, stroke 300ms ease !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-bg-fade, .lg-backdrop-in, .lg-pop-in, .lg-group-in { animation: none !important; }
+  html.theme-switching * { transition: none !important; }
+}
+body[data-low-battery='true'] .light-well { animation-duration: 60s !important; }
+body[data-low-battery='true'] .lg-bg-fade { animation-duration: 100ms; }
+
+[data-card-id][data-overlap='true'] { outline: 2px solid #FF6B5E; outline-offset: 2px; border-radius: 18px; box-shadow: 0 0 0 4px rgba(255,107,94,.18); }
+
+
+/* N12：搜索来源菜单的轻薄液态玻璃变体，保持高对比文字 */
+.glass.lg-panel-glass { background-color: rgba(12, 20, 36, 0.28); color: rgb(var(--lg-fg-rgb)); -webkit-backdrop-filter: blur(24px) saturate(1.5); backdrop-filter: blur(24px) saturate(1.5); }
+

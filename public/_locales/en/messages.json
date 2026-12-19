@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "LiquidGlass NewTab",
+    "description": "Extension name shown in the browser."
+  },
+  "extDescription": {
+    "message": "Liquid glass new tab: lens-like translucent glass, draggable widgets, day/night wallpapers, a local music player, SVG icon tracing, multi-site AI search and full-screen focus effects.",
+    "description": "Extension description shown in the browser."
+  }
+}
