@@ -1,7 +1,7 @@
 {
   "name": "liquidglass-newtab",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "description": "LiquidGlass NewTab — 液态玻璃新标签页（Manifest V3）",
   "author": "云绵 lwx",
@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src --max-warnings 0",
     "audit:contrast": "node tools/contrast-audit.mjs",
+    "test:unit": "node tools/run-unit-tests.mjs",
     "test:e2e": "node ../test/e2e-newtab.mjs"
   },
   "dependencies": {

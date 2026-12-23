@@ -9,6 +9,7 @@ import { BYOK_DEFAULT_ENDPOINT, BYOK_DEFAULT_MODEL, buildContextMessages, clearB
 import { createDataPackage, createSnapshot, findOrphanVideoIds, gcOrphanVideoAssets, listSnapshots, parseDataPackage, readStorageQuota, restoreSnapshot, serializeDataPackage, type DataPackage, type DataSnapshot, type StorageQuota } from '../lib/dataPackage';
 import { cardContractV2, parseLocalCardPack, renderDeclarativeCard, summarizeWidgetHealth, type LocalCardPack } from '../lib/cardPlatform';
 import { formatBytes } from '../lib/image';
+import { getCurrentVersion } from '../lib/updates';
 
 function downloadText(filename: string, text: string, type = 'application/json') {
   try {
@@ -355,7 +356,7 @@ export function DataW5Panel() {
   const doExport = async () => {
     setBusy(true);
     try {
-      const created = await createDataPackage(currentState(), { includeAssets, appVersion: '2.0.0' });
+      const created = await createDataPackage(currentState(), { includeAssets, appVersion: getCurrentVersion() });
       setPkg(null);
       downloadText(`liquidglass-backup-v${created.manifest.formatVersion}-${new Date().toISOString().slice(0, 10)}.json`, await serializeDataPackage(created));
       pushToast({ title: tr('w5.dataExported'), tone: 'ok' });

@@ -20,7 +20,7 @@ export const zhCN = {
   'welcome.network':
     '默认只会访问 {hosts} 个核心服务域名（天气、B 站、DeepSeek 余额）；AI 与以图搜图站点在首次使用时单独申请，未授权时不会访问。',
   'welcome.note':
-    'DeepSeek 卡默认是模拟数据；填 API Key 并切到「实时」才读取真实余额。想改城市、换背景、加组件，打开右上角设置。',
+    'DeepSeek 卡默认读取真实余额；未填写 API Key 时显示「未填写」，不会生成模拟数据。想改城市、换背景、加组件，打开右上角设置。',
   'welcome.start': '开始使用',
   'welcome.settings': '先看设置',
 
@@ -54,6 +54,22 @@ export const zhCN = {
   'compat.webgl': 'WebGL',
   'compat.codec': '视频解码',
   'compat.permission': '可选权限 API',
+
+  'update.title': '检查更新',
+  'update.hint': '点击后访问 GitHub 获取最新版本',
+  'update.check': '检查更新',
+  'update.checking': '正在检查…',
+  'update.latest': '已是最新版本（v{version}）',
+  'update.available': '发现新版本 v{version}',
+  'update.download': '下载新版本',
+  'update.releasePage': '查看发布页',
+  'update.retry': '重试',
+  'update.error.network': '检查失败：无法连接 GitHub，请检查网络后重试。',
+  'update.error.timeout': '检查超时：GitHub 响应过慢，请稍后重试。',
+  'update.error.rateLimit': '检查失败：GitHub 接口请求过于频繁，请稍后再试。',
+  'update.error.notFound': '检查失败：没有找到对应的发布信息，请前往 GitHub 发布页查看。',
+  'update.error.invalid': '检查失败：GitHub 返回的版本信息无法识别。',
+  'update.error.http': '检查失败：GitHub 返回了异常状态，请稍后重试。',
 
   'gate.downloads.title': '最近下载需要可选权限',
   'gate.downloads.body': '尚未授权读取下载记录。允许后这里会显示最近的下载；其它卡片和搜索不受影响。',

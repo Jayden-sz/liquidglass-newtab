@@ -80,8 +80,6 @@ export interface SpaceData extends LayoutSnapshot {
   accent: string;
   bg: SpaceBackground;
   layouts: Partial<Record<LayoutMode, LayoutSnapshot>>;
-  /** W5-0：每个空间 × 布局档的只读基准布局；reflow 只从基准派生，不回写基准 */
-  baseLayouts?: Partial<Record<LayoutMode, LayoutSnapshot>>;
 }
 
 export interface CarouselSettings {
@@ -387,9 +385,10 @@ interface Actions {
   applyLayout: (
     entries: Array<{ id: string; x: number; y: number; w: number; h: number; span?: number; page?: number }>,
   ) => void;
-  /** W3 resize 自动重排：静默写入位置/尺寸/span/页码，不进入撤销栈 */
+  /** W3 resize 自动重排：静默写入自动卡的坐标/尺寸/页码，不进入撤销栈；手动卡不传 entry */
   applyReflow: (
     entries: Array<{ id: string; x: number; y: number; w: number; h: number; span: number; page: number }>,
+    activePage?: number,
   ) => void;
   setActivePage: (page: number) => void;
   moveWidgetToPage: (id: string, page: number) => void;
@@ -732,8 +731,8 @@ function repairWidgets(value: unknown, base: WidgetPrefs): WidgetPrefs {
       enabled: typeof pref.enabled === 'boolean' ? pref.enabled : fallback.enabled,
       x,
       y,
-      ...(isFiniteNumber(pref.w) && pref.w > 0 ? { w: Math.round(pref.w) } : {}),
-      ...(isFiniteNumber(pref.h) && pref.h > 0 ? { h: Math.round(pref.h) } : {}),
+      ...(isFiniteNumber(pref.w) && pref.w > 0 ? { w: Math.min(4096, Math.max(64, Math.round(pref.w))) } : {}),
+      ...(isFiniteNumber(pref.h) && pref.h > 0 ? { h: Math.min(3072, Math.max(48, Math.round(pref.h))) } : {}),
       ...(isFiniteNumber(pref.span) && [2, 3, 4, 6].includes(Math.round(pref.span)) ? { span: Math.round(pref.span) } : {}),
       ...(pref.manualSize === true ? { manualSize: true } : {}),
     };
@@ -1002,10 +1001,23 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
         ...(isRecord(layoutsRaw.desktop) ? { desktop: repairLayout(layoutsRaw.desktop, layout) } : {}),
         ...(isRecord(layoutsRaw.narrow) ? { narrow: repairLayout(layoutsRaw.narrow, layout) } : {}),
       },
-      // W5-0 P0-1：基准布局只存在于本次会话；启动时由未污染的 live 布局重新冻结，避免旧基准覆盖外部导入
     };
   });
   const spaceId: SpaceId = spaceIds.includes(source.spaceId as SpaceId) ? (source.spaceId as SpaceId) : 'work';
+  const layoutMode: LayoutMode = source.layoutMode === 'narrow' ? 'narrow' : 'desktop';
+  const safeActivePage = clampActivePageFor(widgets, pages, activePage);
+  // 顶层实时布局是唯一权威；旧的 spaces[当前空间] 可能停留在更早的快照，读档时用实时布局覆盖它
+  const liveSnapshot: LayoutSnapshot = { widgets, pages, activePage: safeActivePage };
+  const activeSpace = spaces[spaceId];
+  if (activeSpace) {
+    spaces[spaceId] = {
+      ...activeSpace,
+      widgets,
+      pages,
+      activePage: safeActivePage,
+      layouts: { ...activeSpace.layouts, [layoutMode]: liveSnapshot },
+    };
+  }
   const accent = typeof source.accent === 'string' && HEX_COLOR.test(source.accent) ? source.accent : spaces[spaceId].accent;
   const themes: ThemeId[] = ['default', 'gold-noir', 'paper', 'graphite', 'frost'];
   const theme: ThemeId = themes.includes(source.theme as ThemeId) ? (source.theme as ThemeId) : 'default';
@@ -1034,11 +1046,11 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
     cardOptions: repairCardOptions(source.cardOptions),
     widgets,
     pages,
-    activePage,
+    activePage: safeActivePage,
     spaceId,
     spaces,
     accent,
-    layoutMode: source.layoutMode === 'narrow' ? 'narrow' : 'desktop',
+    layoutMode,
     theme,
     themeTokens,
     zen: bool(source.zen, false),
@@ -1238,30 +1250,66 @@ export function structuredCloneSafe<T>(value: T): T {
   }
 }
 
-/** 手动布局修改时同步更新当前空间基准布局；未建立基准则留给首次 reflow 捕获 */
-function baseSpacesPatch(
-  state: Pick<AppSettings, 'spaces' | 'spaceId' | 'layoutMode'>,
+/** 把当前空间的实时布局同步回空间快照与对应布局档，单一数据源避免刷新/切空间时读到旧坐标 */
+function syncCurrentSpace(
+  state: Pick<AppSettings, 'spaces' | 'spaceId' | 'layoutMode' | 'bg'>,
   widgets: WidgetPrefs,
   pages: Record<string, number>,
   activePage: number,
-): Pick<AppSettings, 'spaces'> | Record<string, never> {
-  const current = state.spaces[state.spaceId];
-  const base = current?.baseLayouts?.[state.layoutMode];
-  if (!current || !base) return {};
+): Record<SpaceId, SpaceData> {
+  const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
+  const snapshot: LayoutSnapshot = { widgets, pages, activePage };
   return {
-    spaces: {
-      ...state.spaces,
-      [state.spaceId]: {
-        ...current,
-        widgets,
-        pages,
-        activePage,
-        baseLayouts: {
-          ...current.baseLayouts,
-          [state.layoutMode]: { widgets, pages, activePage },
-        },
-      },
+    ...state.spaces,
+    [state.spaceId]: {
+      ...current,
+      widgets,
+      pages,
+      activePage,
+      layouts: { ...current.layouts, [state.layoutMode]: snapshot },
     },
+  };
+}
+
+/** 页内没有可见卡片时自动落到最近的可见页，防止隐藏/移动最后一张卡后落在空白页出不来 */
+function clampActivePageFor(widgets: WidgetPrefs, pages: Record<string, number>, activePage: number): number {
+  const used: number[] = [];
+  const visit = (id: string, pref: WidgetPref | undefined, defaultEnabled: boolean) => {
+    const enabled = pref?.enabled ?? defaultEnabled;
+    if (!enabled) return;
+    const page = pages[id] ?? 0;
+    if (Number.isFinite(page)) used.push(Math.max(0, Math.floor(page)));
+  };
+  Object.entries(widgets).forEach(([id, pref]) => {
+    if (isDuplicateWidget(id)) visit(id, pref, false);
+    else if (id in DEFAULT_WIDGETS) visit(id, pref, DEFAULT_WIDGETS[id as WidgetId].enabled !== false);
+  });
+  if (used.length === 0) return 0;
+  const current = Math.max(0, Math.floor(Number.isFinite(activePage) ? activePage : 0));
+  if (used.includes(current)) return current;
+  const below = used.filter((page) => page < current);
+  return below.length > 0 ? Math.max(...below) : Math.min(...used);
+}
+
+/** 用户手动摆位/缩放后移除自动 span，之后重排不再接管这张卡 */
+function asManualWidget(pref: WidgetPref): WidgetPref {
+  const { span: _span, ...rest } = pref;
+  void _span;
+  return { ...rest, manualSize: true };
+}
+
+/** 组合布局补丁：顶层实时布局 + 空间快照 + 当前布局档一次性更新 */
+function layoutPatch(
+  state: Pick<AppSettings, 'spaces' | 'spaceId' | 'layoutMode' | 'bg'>,
+  widgets: WidgetPrefs,
+  pages: Record<string, number>,
+  activePage: number,
+): Pick<AppSettings, 'widgets' | 'pages' | 'activePage' | 'spaces'> {
+  return {
+    widgets,
+    pages,
+    activePage,
+    spaces: syncCurrentSpace(state, widgets, pages, activePage),
   };
 }
 
@@ -1456,15 +1504,17 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
 
       moveWidget: (id, x, y) =>
         set((state) => {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return {};
+          const previous = state.widgets[id] ?? { enabled: true, x: 0.5, y: 0.5 };
           const widgets = {
             ...state.widgets,
             [id]: {
-              ...(state.widgets[id] ?? { enabled: true, x: 0.5, y: 0.5 }),
+              ...asManualWidget(previous),
               x: Math.min(0.98, Math.max(0.02, x)),
               y: Math.min(0.96, Math.max(0.04, y)),
             },
           };
-          return { widgets, ...baseSpacesPatch(state, widgets, state.pages, state.activePage) };
+          return layoutPatch(state, widgets, state.pages, state.activePage);
         }),
 
       nudgeWidget: (id, dx, dy) => {
@@ -1474,15 +1524,17 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
 
       setWidgetSize: (id, w, h) =>
         set((state) => {
+          if (!Number.isFinite(w) || !Number.isFinite(h)) return {};
           const previous = state.widgets[id] ?? { enabled: true, x: 0.5, y: 0.5 };
-          // 手动缩放走像素路径，清掉自动 span，下次 resize 再按 spanForSize 反推
-          const { span: _span, ...rest } = previous;
-          void _span;
           const widgets = {
             ...state.widgets,
-            [id]: { ...rest, w: Math.round(w), h: Math.round(h), manualSize: true },
+            [id]: {
+              ...asManualWidget(previous),
+              w: Math.min(4096, Math.max(64, Math.round(w))),
+              h: Math.min(3072, Math.max(48, Math.round(h))),
+            },
           };
-          return { widgets, ...baseSpacesPatch(state, widgets, state.pages, state.activePage) };
+          return layoutPatch(state, widgets, state.pages, state.activePage);
         }),
 
       applyLayout: (entries) =>
@@ -1490,43 +1542,45 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           const next: WidgetPrefs = { ...state.widgets };
           const pages = { ...state.pages };
           entries.forEach((entry) => {
+            if (
+              !Number.isFinite(entry.x) ||
+              !Number.isFinite(entry.y) ||
+              !Number.isFinite(entry.w) ||
+              !Number.isFinite(entry.h)
+            ) {
+              return;
+            }
             const previous = next[entry.id] ?? { enabled: true, x: 0.5, y: 0.5 };
             next[entry.id] = {
               ...previous,
               x: Math.min(0.98, Math.max(0.02, entry.x)),
               y: Math.min(0.97, Math.max(0.03, entry.y)),
-              w: Math.round(entry.w),
-              h: Math.round(entry.h),
+              w: Math.min(4096, Math.max(64, Math.round(entry.w))),
+              h: Math.min(3072, Math.max(48, Math.round(entry.h))),
               ...(entry.span ? { span: entry.span } : {}),
               manualSize: false,
             };
-            if (typeof entry.page === 'number') pages[entry.id] = Math.max(0, Math.floor(entry.page));
+            if (typeof entry.page === 'number' && Number.isFinite(entry.page)) {
+              pages[entry.id] = Math.max(0, Math.floor(entry.page));
+            }
           });
-          return { widgets: next, pages, ...baseSpacesPatch(state, next, pages, state.activePage) };
+          return layoutPatch(state, next, pages, state.activePage);
         }),
 
-      applyReflow: (entries) => {
-        if (entries.length === 0) return;
+      applyReflow: (entries, targetActivePage) => {
         silentLayout = true;
         try {
           set((state) => {
-            // W5-0 P0-1：先把当前布局冻结为该空间 × 布局档的只读基准（仅首次），
-            // 之后所有 reflow 结果都只是派生视图，绝不覆盖基准。
-            const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
-            const hasBase = current.baseLayouts?.[state.layoutMode] != null;
-            const baseLayouts = hasBase
-              ? current.baseLayouts!
-              : {
-                  ...(current.baseLayouts ?? {}),
-                  [state.layoutMode]: {
-                    widgets: structuredCloneSafe(state.widgets),
-                    pages: { ...state.pages },
-                    activePage: state.activePage,
-                  },
-                };
             const next: WidgetPrefs = { ...state.widgets };
             const pages = { ...state.pages };
             entries.forEach((entry) => {
+              if (
+                !Number.isFinite(entry.x) ||
+                !Number.isFinite(entry.y) ||
+                !Number.isFinite(entry.page)
+              ) {
+                return;
+              }
               const previous = next[entry.id] ?? { enabled: true, x: entry.x, y: entry.y };
               next[entry.id] = {
                 ...previous,
@@ -1539,20 +1593,9 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
               };
               pages[entry.id] = Math.max(0, Math.floor(entry.page));
             });
-            return {
-              widgets: next,
-              pages,
-              spaces: {
-                ...state.spaces,
-                [state.spaceId]: {
-                  ...current,
-                  widgets: next,
-                  pages,
-                  activePage: state.activePage,
-                  baseLayouts,
-                },
-              },
-            };
+            const wantedPage = targetActivePage ?? state.activePage;
+            const activePage = clampActivePageFor(next, pages, wantedPage);
+            return layoutPatch(state, next, pages, activePage);
           });
         } finally {
           silentLayout = false;
@@ -1561,18 +1604,35 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
 
       setActivePage: (page) =>
         set((state) => {
-          const safe = Math.max(0, Math.floor(Number.isFinite(page) ? page : 0));
-          return state.activePage === safe ? {} : { activePage: safe };
+          const safe = clampActivePageFor(state.widgets, state.pages, page);
+          if (state.activePage === safe) return {};
+          const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
+          return {
+            activePage: safe,
+            spaces: {
+              ...state.spaces,
+              [state.spaceId]: {
+                ...current,
+                activePage: safe,
+                layouts: {
+                  ...current.layouts,
+                  [state.layoutMode]: {
+                    widgets: state.widgets,
+                    pages: state.pages,
+                    activePage: safe,
+                  },
+                },
+              },
+            },
+          };
         }),
 
       moveWidgetToPage: (id, page) =>
         set((state) => {
           if (!state.widgets[id]) return {};
           const safe = Math.max(0, Math.floor(Number.isFinite(page) ? page : 0));
-          return {
-            pages: { ...state.pages, [id]: safe },
-            activePage: safe,
-          };
+          const pages = { ...state.pages, [id]: safe };
+          return layoutPatch(state, state.widgets, pages, safe);
         }),
 
       moveWidgetToSpace: (id, spaceId, page = 0) => {
@@ -1580,30 +1640,33 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
         if (!state.widgets[id] || state.spaceId === spaceId) return;
         const safePage = Math.max(0, Math.floor(Number.isFinite(page) ? page : 0));
         const currentPrefs = { ...state.widgets, [id]: { ...state.widgets[id], enabled: false } };
+        const currentActivePage = clampActivePageFor(currentPrefs, state.pages, state.activePage);
+        const currentSpace = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
         const currentSnapshot: SpaceData = {
+          ...currentSpace,
           widgets: currentPrefs,
           pages: state.pages,
-          activePage: state.activePage,
+          activePage: currentActivePage,
           accent: state.accent,
           bg: defaultSpaceBackground(state.bg),
           layouts: {
-            ...(state.spaces[state.spaceId]?.layouts ?? {}),
-            [state.layoutMode]: { widgets: currentPrefs, pages: state.pages, activePage: state.activePage },
+            ...currentSpace.layouts,
+            [state.layoutMode]: { widgets: currentPrefs, pages: state.pages, activePage: currentActivePage },
           },
         };
         const target = state.spaces[spaceId] ?? emptySpace(spaceId, state.bg);
-        const prevTarget = target.widgets[id];
-        const enabledPref = prevTarget?.enabled
-          ? prevTarget
-          : {
-              enabled: true,
-              x: prevTarget?.x ?? 0.5,
-              y: prevTarget?.y ?? 0.5,
-              w: prevTarget?.w,
-              h: prevTarget?.h,
-            };
-        const targetWidgets = { ...target.widgets, [id]: enabledPref };
-        const targetPages = { ...target.pages, [id]: safePage };
+        const targetSnap = target.layouts[state.layoutMode] ?? {
+          widgets: target.widgets,
+          pages: target.pages,
+          activePage: target.activePage,
+        };
+        const prevTarget = targetSnap.widgets[id];
+        const enabledPref: WidgetPref = {
+          ...(prevTarget ?? { x: 0.5, y: 0.5 }),
+          enabled: true,
+        };
+        const targetWidgets = { ...targetSnap.widgets, [id]: enabledPref };
+        const targetPages = { ...targetSnap.pages, [id]: safePage };
         const targetLayouts = {
           ...target.layouts,
           [state.layoutMode]: { widgets: targetWidgets, pages: targetPages, activePage: safePage },
@@ -1626,7 +1689,13 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
             spaces: {
               ...state.spaces,
               [state.spaceId]: currentSnapshot,
-              [spaceId]: { ...target, widgets: targetWidgets, pages: targetPages, activePage: safePage, layouts: targetLayouts },
+              [spaceId]: {
+                ...target,
+                widgets: targetWidgets,
+                pages: targetPages,
+                activePage: safePage,
+                layouts: targetLayouts,
+              },
             },
             widgets: targetWidgets,
             pages: targetPages,
@@ -1646,29 +1715,49 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
       setSpace: (nextId) => {
         const state = get();
         if (state.spaceId === nextId) return;
+        const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
+        const currentActivePage = clampActivePageFor(state.widgets, state.pages, state.activePage);
         const currentSnapshot: SpaceData = {
+          ...current,
           widgets: state.widgets,
           pages: state.pages,
-          activePage: state.activePage,
+          activePage: currentActivePage,
           accent: state.accent,
           bg: defaultSpaceBackground(state.bg),
-          baseLayouts: state.spaces[state.spaceId]?.baseLayouts,
           layouts: {
-            ...(state.spaces[state.spaceId]?.layouts ?? {}),
-            [state.layoutMode]: { widgets: state.widgets, pages: state.pages, activePage: state.activePage },
+            ...current.layouts,
+            [state.layoutMode]: { widgets: state.widgets, pages: state.pages, activePage: currentActivePage },
           },
         };
         const targetRaw = state.spaces[nextId] ?? emptySpace(nextId, state.bg);
-        const baseTarget = targetRaw.baseLayouts?.[state.layoutMode];
-        const target = baseTarget ? { ...targetRaw, ...baseTarget } : targetRaw;
+        const targetSnap = targetRaw.layouts[state.layoutMode] ?? {
+          widgets: targetRaw.widgets,
+          pages: targetRaw.pages,
+          activePage: targetRaw.activePage,
+        };
+        const targetActivePage = clampActivePageFor(targetSnap.widgets, targetSnap.pages, targetSnap.activePage);
+        const targetLayouts = {
+          ...targetRaw.layouts,
+          [state.layoutMode]: {
+            widgets: targetSnap.widgets,
+            pages: targetSnap.pages,
+            activePage: targetActivePage,
+          },
+        };
         const spaces: Record<SpaceId, SpaceData> = {
           ...state.spaces,
           [state.spaceId]: currentSnapshot,
-          [nextId]: targetRaw,
+          [nextId]: {
+            ...targetRaw,
+            widgets: targetSnap.widgets,
+            pages: targetSnap.pages,
+            activePage: targetActivePage,
+            layouts: targetLayouts,
+          },
         };
         const nextBg: AppSettings['bg'] = {
           ...state.bg,
-          ...target.bg,
+          ...targetRaw.bg,
           images: state.bg.images,
           videos: state.bg.videos,
           schedule: state.bg.schedule,
@@ -1682,10 +1771,10 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           set({
             spaceId: nextId,
             spaces,
-            widgets: target.widgets,
-            pages: target.pages,
-            activePage: target.activePage,
-            accent: target.accent,
+            widgets: targetSnap.widgets,
+            pages: targetSnap.pages,
+            activePage: targetActivePage,
+            accent: targetRaw.accent,
             bg: nextBg,
             selectedCardId: null,
             cardSettingsOpen: false,
@@ -1715,20 +1804,36 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
         const state = get();
         if (state.layoutMode === mode) return;
         const current: SpaceData = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
-        const layouts = {
-          ...current.layouts,
-          [state.layoutMode]: { widgets: state.widgets, pages: state.pages, activePage: state.activePage },
+        const live: LayoutSnapshot = {
+          widgets: state.widgets,
+          pages: state.pages,
+          activePage: state.activePage,
         };
-        // W5-0 P0-1：切回某布局档时优先恢复只读基准，避免把上一次的派生坐标当成基准
-        const target = current.baseLayouts?.[mode] ?? layouts[mode];
+        const layouts: Partial<Record<LayoutMode, LayoutSnapshot>> = {
+          ...current.layouts,
+          [state.layoutMode]: live,
+        };
+        const target = layouts[mode] ?? live;
+        const activePage = clampActivePageFor(target.widgets, target.pages, target.activePage);
         silentLayout = true;
         try {
           set({
             layoutMode: mode,
-            ...(target ? { widgets: target.widgets, pages: target.pages, activePage: target.activePage } : {}),
+            widgets: target.widgets,
+            pages: target.pages,
+            activePage,
             spaces: {
               ...state.spaces,
-              [state.spaceId]: { ...current, layouts },
+              [state.spaceId]: {
+                ...current,
+                widgets: target.widgets,
+                pages: target.pages,
+                activePage,
+                layouts: {
+                  ...layouts,
+                  [mode]: { widgets: target.widgets, pages: target.pages, activePage },
+                },
+              },
             },
           });
         } finally {
@@ -1747,7 +1852,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
         set((state) => {
           const widgets = payload.widgets ?? state.widgets;
           const pages = payload.pages ?? state.pages;
-          const activePage = payload.activePage ?? state.activePage;
+          const activePage = clampActivePageFor(widgets, pages, payload.activePage ?? state.activePage);
           const accent = payload.accent ?? state.accent;
           const nextBg =
             payload.bg != null
@@ -1770,7 +1875,10 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
               activePage,
               accent,
               bg: defaultSpaceBackground(nextBg),
-              layouts: payload.layouts ?? current.layouts,
+              layouts: {
+                ...(payload.layouts ?? current.layouts),
+                [state.layoutMode]: { widgets, pages, activePage },
+              },
             },
           };
           window.setTimeout(() => get().syncBackground(), 0);
@@ -1808,7 +1916,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           const incoming = payload.settings;
           const widgets = payload.layout.widgets;
           const pages = payload.layout.pages;
-          const activePage = payload.layout.activePage;
+          const activePage = clampActivePageFor(widgets, pages, payload.layout.activePage);
           const accent = payload.layout.accent;
           const nextBg: AppSettings['bg'] = {
             ...state.bg,
@@ -1831,6 +1939,10 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
               activePage,
               accent,
               bg: defaultSpaceBackground(nextBg),
+              layouts: {
+                ...current.layouts,
+                [state.layoutMode]: { widgets, pages, activePage },
+              },
             },
           };
           window.setTimeout(() => get().syncBackground(), 0);
@@ -1884,28 +1996,37 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
         const fallbackEnabled = id in DEFAULT_WIDGETS ? DEFAULT_WIDGETS[id as WidgetId]?.enabled !== false : true;
         const nextEnabled = !(state.widgets[id]?.enabled ?? fallbackEnabled);
         const currentPage = state.pages[id] ?? 0;
-        const targetPage = placement ? Math.max(0, Math.floor(placement.page)) : currentPage;
+        const placementPage = placement && Number.isFinite(placement.page) ? Math.max(0, Math.floor(placement.page)) : currentPage;
+        const targetPage = placement ? placementPage : Math.max(0, Math.floor(Number.isFinite(currentPage) ? currentPage : 0));
         const base = state.widgets[id] ?? {
           enabled: fallbackEnabled,
           x: 0.5,
           y: 0.5,
         };
+        const placementValid = !!placement &&
+          Number.isFinite(placement.x) &&
+          Number.isFinite(placement.y) &&
+          Number.isFinite(placement.w) &&
+          Number.isFinite(placement.h);
         const nextPref: WidgetPref = {
-          ...base,
+          ...(nextEnabled && placementValid ? asManualWidget(base) : base),
           enabled: nextEnabled,
-          ...(nextEnabled && placement
+          ...(nextEnabled && placementValid
             ? {
-                x: Math.min(0.98, Math.max(0.02, placement.x)),
-                y: Math.min(0.97, Math.max(0.03, placement.y)),
-                w: Math.round(placement.w),
-                h: Math.round(placement.h),
+                x: Math.min(0.98, Math.max(0.02, placement!.x)),
+                y: Math.min(0.97, Math.max(0.03, placement!.y)),
+                w: Math.min(4096, Math.max(64, Math.round(placement!.w))),
+                h: Math.min(3072, Math.max(48, Math.round(placement!.h))),
               }
             : {}),
         };
+        const widgets = { ...state.widgets, [id]: nextPref };
         const pages = nextEnabled ? { ...state.pages, [id]: targetPage } : { ...state.pages };
+        const activePage = nextEnabled
+          ? state.activePage
+          : clampActivePageFor(widgets, pages, state.activePage);
         set({
-          widgets: { ...state.widgets, [id]: nextPref },
-          pages,
+          ...layoutPatch(state, widgets, pages, activePage),
           // 隐藏当前选中的卡时顺手取消选中，避免「更多详细设置」指向一张看不见的卡
           ...(nextEnabled
             ? {}
@@ -1936,19 +2057,20 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           }).length;
         let targetPage = state.pages[id] ?? state.activePage;
         for (let guard = 0; guard < 64 && onPage(targetPage) >= 15; guard += 1) targetPage += 1;
-        set({
-          widgets: {
-            ...state.widgets,
-            [nextId]: {
-              enabled: true,
-              x: Math.min(0.94, Math.max(0.06, source.x + offset)),
-              y: Math.min(0.92, Math.max(0.08, source.y + offset)),
-              ...(source.w ? { w: source.w } : {}),
-              ...(source.h ? { h: source.h } : {}),
-            },
+        const manualSource = asManualWidget(source);
+        const widgets = {
+          ...state.widgets,
+          [nextId]: {
+            ...manualSource,
+            enabled: true,
+            x: Math.min(0.94, Math.max(0.06, (Number.isFinite(source.x) ? source.x : 0.5) + offset)),
+            y: Math.min(0.92, Math.max(0.08, (Number.isFinite(source.y) ? source.y : 0.5) + offset)),
+            ...(source.w ? { w: source.w } : {}),
+            ...(source.h ? { h: source.h } : {}),
           },
-          pages: { ...state.pages, [nextId]: targetPage },
-        });
+        };
+        const pages = { ...state.pages, [nextId]: targetPage };
+        set(layoutPatch(state, widgets, pages, state.activePage));
         return nextId;
       },
 
@@ -1963,11 +2085,11 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           delete textOverrides[id];
           const pages = { ...state.pages };
           delete pages[id];
+          const activePage = clampActivePageFor(next, pages, state.activePage);
           return {
-            widgets: next,
+            ...layoutPatch(state, next, pages, activePage),
             cardOptions: options,
             widgetText: textOverrides,
-            pages,
             selectedCardId: state.selectedCardId === id ? null : state.selectedCardId,
             cardSettingsOpen: state.cardSettingsOpen && state.selectedCardId === id ? false : state.cardSettingsOpen,
           };
@@ -1978,7 +2100,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
       setUiPreferences: (patch) => set(patch),
       alignWidgets: (ids, mode, canvas) =>
         set((state) => {
-          if (ids.length === 0 || canvas.w <= 0 || canvas.h <= 0) return {};
+          if (ids.length === 0 || !Number.isFinite(canvas.w) || !Number.isFinite(canvas.h) || canvas.w <= 0 || canvas.h <= 0) return {};
           const next: WidgetPrefs = { ...state.widgets };
           ids.forEach((id) => {
             const pref = next[id];
@@ -1999,31 +2121,12 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
               cx = Math.min(canvas.w - 8, Math.max(8, col * cell));
             }
             next[id] = {
-              ...pref,
+              ...asManualWidget(pref),
               x: Math.min(0.98, Math.max(0.02, cx / canvas.w)),
               y: Math.min(0.97, Math.max(0.03, cy / canvas.h)),
             };
           });
-          const current = state.spaces[state.spaceId];
-          const base = current?.baseLayouts?.[state.layoutMode];
-          return {
-            widgets: next,
-            ...(current && base
-              ? {
-                  spaces: {
-                    ...state.spaces,
-                    [state.spaceId]: {
-                      ...current,
-                      widgets: next,
-                      baseLayouts: {
-                        ...current.baseLayouts,
-                        [state.layoutMode]: { ...base, widgets: next, pages: state.pages, activePage: state.activePage },
-                      },
-                    },
-                  },
-                }
-              : {}),
-          };
+          return layoutPatch(state, next, state.pages, state.activePage);
         }),
 
       resetLayout: () =>
@@ -2033,13 +2136,9 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           ) as WidgetPrefs;
           const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
           return {
-            widgets,
+            ...layoutPatch(state, widgets, {}, 0),
             // 恢复默认布局同时回到第一页；副本的页码也一起清掉
-            pages: {},
-            activePage: 0,
-            // 被重置掉的副本可能正被选中 / 开着设置面板，顺手收起来
-            selectedCardId: null,
-            cardSettingsOpen: false,
+            // 各布局档都清空，避免从窄屏切回桌面时又恢复旧桌面布局
             spaces: {
               ...state.spaces,
               [state.spaceId]: {
@@ -2047,12 +2146,14 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
                 widgets,
                 pages: {},
                 activePage: 0,
-                baseLayouts: {
-                  ...(current.baseLayouts ?? {}),
-                  [state.layoutMode]: { widgets: structuredCloneSafe(widgets), pages: {}, activePage: 0 },
+                layouts: {
+                  [state.layoutMode]: { widgets, pages: {}, activePage: 0 },
                 },
               },
             },
+            // 被重置掉的副本可能正被选中 / 开着设置面板，顺手收起来
+            selectedCardId: null,
+            cardSettingsOpen: false,
           };
         }),
 
@@ -2072,9 +2173,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           }
           const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
           return {
-            widgets,
-            pages: {},
-            activePage: 0,
+            ...layoutPatch(state, widgets, {}, 0),
             selectedCardId: null,
             cardSettingsOpen: false,
             spaces: {
@@ -2084,9 +2183,8 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
                 widgets,
                 pages: {},
                 activePage: 0,
-                baseLayouts: {
-                  ...(current.baseLayouts ?? {}),
-                  [state.layoutMode]: { widgets: structuredCloneSafe(widgets), pages: {}, activePage: 0 },
+                layouts: {
+                  [state.layoutMode]: { widgets, pages: {}, activePage: 0 },
                 },
               },
             },
@@ -2315,31 +2413,10 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
       },
       markHydrated: () =>
         set((state) => {
-          // W5-0 P0-1：启动时立刻冻结当前空间 × 布局档的只读基准，首屏 reflow 也从它派生
-          const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
-          const existing = current.baseLayouts?.[state.layoutMode];
-          const baseLayouts = existing
-            ? current.baseLayouts!
-            : {
-                ...(current.baseLayouts ?? {}),
-                [state.layoutMode]: {
-                  widgets: structuredCloneSafe(state.widgets),
-                  pages: { ...state.pages },
-                  activePage: state.activePage,
-                },
-              };
+          const activePage = clampActivePageFor(state.widgets, state.pages, state.activePage);
           return {
             hydrated: true,
-            spaces: {
-              ...state.spaces,
-              [state.spaceId]: {
-                ...current,
-                widgets: state.widgets,
-                pages: state.pages,
-                activePage: state.activePage,
-                baseLayouts,
-              },
-            },
+            ...layoutPatch(state, state.widgets, state.pages, activePage),
           };
         }),
     }),
@@ -2553,6 +2630,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
         return migrated;
       },
       partialize: (state) => {
+        const liveSpaces = syncCurrentSpace(state, state.widgets, state.pages, state.activePage);
         const settings: AppSettings = {
           bg: state.bg,
           text: state.text,
@@ -2563,10 +2641,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           activePage: state.activePage,
           spaceId: state.spaceId,
           spaces: Object.fromEntries(
-            (Object.entries(state.spaces) as Array<[SpaceId, SpaceData]>).map(([id, space]) => [
-              id,
-              { ...space, baseLayouts: undefined },
-            ]),
+            (Object.entries(liveSpaces) as Array<[SpaceId, SpaceData]>).map(([id, space]) => [id, space]),
           ) as Record<SpaceId, SpaceData>,
           accent: state.accent,
           layoutMode: state.layoutMode,

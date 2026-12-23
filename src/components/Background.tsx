@@ -174,14 +174,17 @@ export function Background() {
   }, [isImage, isVideo, bg.image, bg.videoName, videoUrl, waitingDeferred, startupImage]);
 
   return (
-    <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+    <div className="pointer-events-none fixed inset-0 isolate overflow-hidden bg-[#05080f]" aria-hidden="true">
       {isVideo ? (
         <>
-          {startupImage && (!videoUrl || waitingDeferred || deferActive) && (
-            <div
+          {startupImage && (!videoUrl || waitingDeferred) && (
+            <img
               key={startupImage}
+              src={startupImage}
+              alt=""
+              draggable={false}
+              decoding="async"
               className="bg-image lg-bg-fade"
-              style={{ backgroundImage: `url("${startupImage}")` }}
               data-video-startup="true"
             />
           )}
@@ -211,7 +214,14 @@ export function Background() {
           )}
         </>
       ) : isImage ? (
-        <div key={bg.imageId ?? 'image-current'} className="bg-image lg-bg-fade" style={{ backgroundImage: `url("${bg.image}")` }} />
+        <img
+          key={bg.imageId ?? 'image-current'}
+          src={bg.image ?? undefined}
+          alt=""
+          draggable={false}
+          decoding="async"
+          className="bg-image lg-bg-fade"
+        />
       ) : (
         <>
           <div

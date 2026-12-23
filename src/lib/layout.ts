@@ -1,3 +1,5 @@
+import { contentScale } from './widgets';
+
 /**
  * 布局算法（W2）：
  * - 自动路径（自动整理 / 一键整理 / 开卡落位）只使用 registry 的 minW/minH，不向下越过最小尺寸；
@@ -173,4 +175,242 @@ export function findEmptySlot(
     }
   }
   return null;
+}
+
+export interface FlowWidgetMeta {
+  id: string;
+  minW: number;
+  minH: number;
+  maxW: number;
+  maxH: number;
+  defaultW: number;
+  defaultH: number;
+  defaultEnabled?: boolean;
+}
+
+export interface FlowWidgetPref {
+  enabled?: boolean;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  span?: number;
+  manualSize?: boolean;
+}
+
+export interface FlowEntry {
+  id: string;
+  page: number;
+  span: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface FlowLayoutInput {
+  /** 内置卡在前、副本在后，保证同坐标时的排序稳定 */
+  ids: string[];
+  widgets: Record<string, FlowWidgetPref | undefined>;
+  pages: Record<string, number>;
+  metas: Record<string, FlowWidgetMeta>;
+  canvasW: number;
+  canvasH: number;
+  activePage: number;
+  pageLimit?: number;
+}
+
+export interface FlowLayoutResult {
+  entries: FlowEntry[];
+  width: number;
+  height: number;
+  spilled: number;
+  spillTarget: number | null;
+  activePage: number;
+}
+
+const VALID_SPANS = new Set([2, 3, 4, 6]);
+export const MAX_LAYOUT_PAGE = 63;
+
+function safePage(value: unknown): number {
+  const page = Number(value);
+  return Number.isFinite(page) ? Math.min(MAX_LAYOUT_PAGE, Math.max(0, Math.floor(page))) : 0;
+}
+
+/** 当前页已经没有可见卡片时，落到最近的可见页，避免用户被困在空白页 */
+export function clampActivePage(activePage: number, occupiedPages: number[]): number {
+  const pages = [...new Set(occupiedPages.filter((page) => Number.isFinite(page)))].sort((a, b) => a - b);
+  if (pages.length === 0) return 0;
+  const current = safePage(activePage);
+  if (pages.includes(current)) return current;
+  let nearest = -1;
+  pages.forEach((page) => {
+    if (page < current && page > nearest) nearest = page;
+  });
+  return nearest >= 0 ? nearest : pages[0];
+}
+
+/** 判断一张卡是否由自动流式布局托管；手动摆放/手动缩放/紧凑尺寸的卡永远不参与重排 */
+export function isManualFlowCard(pref: FlowWidgetPref | undefined, meta: FlowWidgetMeta): boolean {
+  if (!pref) return meta.defaultEnabled === false;
+  if (pref.manualSize === true) return true;
+  const hasSpan = pref.span != null && VALID_SPANS.has(pref.span);
+  if (hasSpan) return false;
+  if (pref.w == null) return true;
+  if (pref.h != null && contentScale(pref.w, pref.h, meta.defaultW, meta.defaultH) < AUTO_MIN_SCALE) return true;
+  return false;
+}
+
+/**
+ * 桌面画布流式重排（纯函数）。
+ * - 只重排自动托管的卡片，手动卡片的位置/尺寸/页码原样保留；
+ * - 溢出页分配是幂等的：16 张卡第一次落到下一页后，再次重排仍停在同一页，不会逐次往后漂；
+ * - 当前页被掏空时自动落到最近的可见页。
+ */
+export function computeFlowLayout(input: FlowLayoutInput): FlowLayoutResult {
+  const canvasW = Math.max(320, Math.round(input.canvasW));
+  const availH = Math.max(240, Math.round(input.canvasH));
+  const pageLimit = Math.max(1, Math.min(PAGE_LIMIT, Math.floor(input.pageLimit ?? PAGE_LIMIT)));
+
+  type FlowItem = {
+    id: string;
+    page: number;
+    span: number;
+    w: number;
+    h: number;
+    x: number;
+    y: number;
+    meta: FlowWidgetMeta;
+    pref: FlowWidgetPref;
+  };
+
+  const grouped = new Map<number, FlowItem[]>();
+  const occupiedPages = new Set<number>();
+
+  input.ids.forEach((id) => {
+    const meta = input.metas[id];
+    if (!meta) return;
+    const pref = input.widgets[id];
+    const enabled = pref?.enabled ?? meta.defaultEnabled !== false;
+    if (!enabled) return;
+    const page = safePage(input.pages[id]);
+    occupiedPages.add(page);
+    if (isManualFlowCard(pref, meta)) return;
+    const effective = pref ?? { enabled: true, x: 0.5, y: 0.5 };
+    const span = effective.span != null && VALID_SPANS.has(effective.span)
+      ? effective.span
+      : spanForSize(effective.w ?? meta.defaultW, canvasW);
+    const list = grouped.get(page) ?? [];
+    list.push({
+      id,
+      page,
+      span,
+      w: effective.w ?? meta.defaultW,
+      h: effective.h ?? meta.defaultH,
+      x: effective.x,
+      y: effective.y,
+      meta,
+      pref: effective,
+    });
+    grouped.set(page, list);
+  });
+
+  let virtualH = Math.max(availH, 547);
+  let spilled = 0;
+  let spillTarget: number | null = null;
+  const pxRects: Array<{ id: string; page: number; x: number; y: number; w: number; h: number; span: number }> = [];
+
+  const allocatePage = (from: number): number => {
+    let page = Math.max(0, Math.min(MAX_LAYOUT_PAGE, Math.floor(from)));
+    while (occupiedPages.has(page) && page < MAX_LAYOUT_PAGE) page += 1;
+    occupiedPages.add(page);
+    return page;
+  };
+
+  [...grouped.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .forEach(([sourcePage, list]) => {
+      const ordered = [...list].sort((a, b) => a.y - b.y || a.x - b.x || input.ids.indexOf(a.id) - input.ids.indexOf(b.id));
+      let queue = ordered;
+      let currentPage = sourcePage;
+      while (queue.length > 0) {
+        const chunk = queue.slice(0, pageLimit);
+        const overflow = queue.slice(pageLimit);
+        let overflowPage: number | null = null;
+        if (overflow.length > 0) {
+          overflowPage = allocatePage(currentPage + 1);
+          if (spillTarget == null) spillTarget = overflowPage;
+          spilled += overflow.length;
+        }
+        let cx = GRID_PAD_X;
+        let cy = GRID_GAP;
+        let rowH = 0;
+        const usableRight = canvasW - GRID_PAD_X;
+        chunk.forEach((item) => {
+          const meta = item.meta;
+          const maxW = Math.max(meta.minW, meta.maxW);
+          const maxH = Math.max(meta.minH, meta.maxH);
+          let w = Math.min(maxW, Math.max(meta.minW, spanWidth(item.span, canvasW)));
+          let h = Math.min(maxH, Math.max(meta.minH, item.pref.h ?? autoCardSize(meta).h));
+          if (contentScale(w, h, meta.defaultW, meta.defaultH) < AUTO_MIN_SCALE) {
+            w = Math.min(maxW, Math.max(w, Math.ceil(meta.defaultW * AUTO_MIN_SCALE)));
+            h = Math.min(maxH, Math.max(h, Math.ceil(meta.defaultH * AUTO_MIN_SCALE)));
+          }
+          if (w > usableRight - GRID_PAD_X) {
+            const targetPage = allocatePage(currentPage + 1);
+            if (spillTarget == null) spillTarget = targetPage;
+            spilled += 1;
+            pxRects.push({
+              id: item.id,
+              page: targetPage,
+              x: GRID_PAD_X,
+              y: GRID_GAP,
+              w: Math.floor(usableRight - GRID_PAD_X),
+              h: Math.ceil(h),
+              span: item.span,
+            });
+            return;
+          }
+          if (cx + w > usableRight && cx > GRID_PAD_X) {
+            cx = GRID_PAD_X;
+            cy += rowH + GRID_GAP;
+            rowH = 0;
+          }
+          pxRects.push({
+            id: item.id,
+            page: currentPage,
+            x: cx,
+            y: cy,
+            w: Math.floor(w),
+            h: Math.ceil(h),
+            span: item.span,
+          });
+          cx += Math.floor(w) + GRID_GAP;
+          rowH = Math.max(rowH, Math.ceil(h));
+        });
+        if (chunk.length > 0) virtualH = Math.max(virtualH, cy + rowH + GRID_GAP);
+        if (overflowPage == null) break;
+        queue = overflow;
+        currentPage = overflowPage;
+      }
+    });
+
+  const entries: FlowEntry[] = pxRects.map((rect) => ({
+    id: rect.id,
+    page: rect.page,
+    span: rect.span,
+    x: clamp((rect.x + rect.w / 2) / canvasW, 0.02, 0.98),
+    y: clamp((rect.y + rect.h / 2) / virtualH, 0.03, 0.97),
+    w: rect.w,
+    h: rect.h,
+  }));
+
+  return {
+    entries,
+    width: canvasW,
+    height: virtualH,
+    spilled,
+    spillTarget,
+    activePage: clampActivePage(input.activePage, [...occupiedPages]),
+  };
 }

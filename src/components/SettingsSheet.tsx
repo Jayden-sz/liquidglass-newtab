@@ -32,6 +32,7 @@ import { useConfirm } from './ConfirmDialog';
 import { FullPermissionList, OptionalPermissionList, PrivacySummary } from './PrivacyPanel';
 import { CarouselSettingsPanel, RecipeSettings, SamplingSettings, SpaceIOSettings, SpaceSettings, ThemeSettings, ZenSettings } from './W4Settings';
 import { ByokW5Panel, CardPlatformW5Panel, DataW5Panel, LocalSearchW5Panel } from './W5Settings';
+import { UpdateChecker } from './UpdateChecker';
 
 const COMPAT_LABEL_KEYS: Record<CapabilityId, MessageKey> = {
   storage: 'compat.storage',
@@ -1956,6 +1957,9 @@ export function SettingsSheet() {
                   {fullPermsOpen ? tr('privacy.hideList') : tr('privacy.fullList')}
                 </button>
                 <FullPermissionList open={fullPermsOpen} />
+                <div className="border-t border-white/[0.08] pt-3.5" data-settings-about="true">
+                  <UpdateChecker />
+                </div>
               </Section>
               </div>
             </div>

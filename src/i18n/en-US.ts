@@ -18,7 +18,7 @@ export const enUS: Record<MessageKey, string> = {
   'welcome.network':
     'By default only {hosts} core service hosts are contacted (weather, Bilibili, DeepSeek balance); AI and reverse-image sites are requested on first use and never touched before you allow them.',
   'welcome.note':
-    'The DeepSeek card uses demo data by default; it reads your real balance only in live mode with an API key. Open settings in the top-right corner to change city, background or widgets.',
+    'The DeepSeek card reads your real balance; without an API key it shows "Not set" and never invents demo data. Open settings in the top-right corner to change city, background or widgets.',
   'welcome.start': 'Get started',
   'welcome.settings': 'Open settings',
 
@@ -52,6 +52,22 @@ export const enUS: Record<MessageKey, string> = {
   'compat.webgl': 'WebGL',
   'compat.codec': 'Video codec',
   'compat.permission': 'Optional permissions API',
+
+  'update.title': 'Check for updates',
+  'update.hint': 'Contacts GitHub for the latest release when clicked',
+  'update.check': 'Check for updates',
+  'update.checking': 'Checking…',
+  'update.latest': 'You are on the latest version (v{version})',
+  'update.available': 'New version v{version} is available',
+  'update.download': 'Download update',
+  'update.releasePage': 'View release',
+  'update.retry': 'Retry',
+  'update.error.network': 'Check failed: cannot reach GitHub. Check your network and try again.',
+  'update.error.timeout': 'Check timed out: GitHub took too long to respond. Try again later.',
+  'update.error.rateLimit': 'Check failed: GitHub API rate limit reached. Try again later.',
+  'update.error.notFound': 'Check failed: no release information found. Open the GitHub releases page instead.',
+  'update.error.invalid': 'Check failed: GitHub returned an unrecognized version.',
+  'update.error.http': 'Check failed: GitHub returned an unexpected status. Try again later.',
 
   'gate.downloads.title': 'Recent downloads needs an optional permission',
   'gate.downloads.body': 'Access to download history is not granted yet. Allow it to see recent downloads here; other cards and search keep working.',

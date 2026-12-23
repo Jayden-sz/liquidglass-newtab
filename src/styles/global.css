@@ -359,20 +359,22 @@ body[data-resizing='true'] * {
 }
 
 /* ---------------------------- 背景场景 ---------------------------- */
+/* 用真实 <img> + object-fit 铺底：避免大尺寸 background-image 与 scale/will-change 合成层在缩放后出现局部灰块 */
 .bg-image {
   position: absolute;
   inset: 0;
-  background-size: cover;
-  background-position: center;
-  transform: scale(1.02);
-  will-change: transform;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  user-select: none;
+  pointer-events: none;
 }
 
 .light-well {
   position: absolute;
   border-radius: 50%;
-  filter: blur(0px);
-  will-change: transform;
   pointer-events: none;
 }
 

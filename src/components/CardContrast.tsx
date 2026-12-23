@@ -124,7 +124,13 @@ export function CardContrast() {
         const rect = card.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) return;
         const manual = widgetText[id];
-        const luma = sampleBackdrop(rect, viewport, dim);
+        let luma: number | null = null;
+        try {
+          luma = sampleBackdrop(rect, viewport, dim);
+        } catch {
+          // 视频尚未出帧或画布读取被浏览器拒绝时退回全局字体色，不能让一次采样打断整个 rAF 循环
+          luma = null;
+        }
 
         if (manual) {
           // 单选了颜色：亮背景压深、暗背景提亮，但保留用户挑的色相

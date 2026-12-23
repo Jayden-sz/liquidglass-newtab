@@ -18,12 +18,10 @@ import { cx } from '../lib/format';
 import { rgbTriplet } from '../lib/color';
 import {
   CORE_NARROW_IDS,
-  PAGE_LIMIT,
-  autoCardSize,
   centerToRect,
+  computeFlowLayout,
   rectsOverlap,
-  spanForSize,
-  spanWidth,
+  type FlowWidgetMeta,
 } from '../lib/layout';
 import { useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
@@ -478,9 +476,8 @@ function DraggableWidget({ instance, size, focused, editMode, announce, highligh
           style={{
             width: renderW,
             height: frameHeight,
-            transform: dragging ? 'scale(1.018)' : 'scale(1)',
-            transition: 'transform 0.35s cubic-bezier(0.16,1,0.3,1)',
-            willChange: 'transform',
+            transform: dragging ? 'scale(1.018)' : undefined,
+            transition: dragging ? 'transform 0.35s cubic-bezier(0.16,1,0.3,1)' : undefined,
             // 单卡颜色先写一份，采样跟上之后再按对比度微调
             ...(manualColor ? { '--lg-fg-rgb': rgbTriplet(manualColor) } : {}),
             // 单卡外形：圆角、玻璃浓度由 CSS 变量下沉到内部的 .glass
@@ -740,528 +737,394 @@ export function WidgetCanvas({ stacked }: { stacked: boolean }) {
     const runReflow = () => {
       if (document.visibilityState === 'hidden') return;
       const state = useAppStore.getState();
-      // W5-0 R5：关闭自动适配后不再 reflow，保持当前像素/span 布局，窄窗允许横向滚动
+      // 关闭自动适配后保持当前像素/span 布局，窄窗允许横向滚动
       if (!state.autoFit) return;
-      // W5-0 P0-1：以只读基准布局为输入做派生；窗口往返时重新计算得到同一结果
-      const baseSnap = state.spaces[state.spaceId]?.baseLayouts?.[state.layoutMode];
-      const sourceWidgets: typeof state.widgets = { ...state.widgets };
-      if (baseSnap) {
-        Object.keys(baseSnap.widgets).forEach((id) => {
-          const basePref = baseSnap.widgets[id];
-          const live = state.widgets[id];
-          sourceWidgets[id] = live ? { ...live, ...basePref, enabled: live.enabled } : basePref;
-        });
-      }
-      const sourcePages = baseSnap ? baseSnap.pages : state.pages;
-      const canvasW = Math.max(320, Math.round(avail.w));
-      const availH = Math.max(240, Math.round(avail.h));
-      type FlowItem = {
-        id: string;
-        page: number;
-        span: number;
-        w: number;
-        h: number;
-        x: number;
-        y: number;
-        meta: WidgetMeta;
-        pref: NonNullable<(typeof state.widgets)[string]>;
+
+      const ids: string[] = [];
+      const metas: Record<string, FlowWidgetMeta> = {};
+      const register = (id: string, meta: WidgetMeta) => {
+        ids.push(id);
+        metas[id] = {
+          id,
+          minW: meta.minW,
+          minH: meta.minH,
+          maxW: meta.maxWidth,
+          maxH: meta.maxH,
+          defaultW: meta.defaultW,
+          defaultH: meta.defaultH,
+          defaultEnabled: meta.defaultEnabled !== false,
+        };
       };
-      const enabled: Instance[] = [];
-      WIDGETS.forEach((meta) => {
-        const pref = sourceWidgets[meta.id];
-        const on = pref?.enabled ?? meta.defaultEnabled !== false;
-        if (on) enabled.push({ id: meta.id, meta, duplicate: false });
-      });
-      Object.keys(sourceWidgets).forEach((id) => {
+      WIDGETS.forEach((meta) => register(meta.id, meta));
+      Object.keys(state.widgets).forEach((id) => {
         if (!isDuplicateWidget(id)) return;
-        const pref = sourceWidgets[id];
-        if (!pref?.enabled) return;
         const meta = findWidget(widgetKind(id));
-        if (meta) enabled.push({ id, meta, duplicate: true });
+        if (meta) register(id, meta);
       });
 
-      const grouped = new Map<number, FlowItem[]>();
-      enabled.forEach((item) => {
-        const pref = sourceWidgets[item.id] ?? { enabled: true, x: 0.5, y: 0.5 };
-        // 默认 14 卡还没被整理/手动改过尺寸：保留 W2 的三行相对坐标，不强行改成 span
-        if (pref.span == null && (pref.w == null || pref.manualSize === true)) {
-          return;
-        }
-        // 已是紧凑/极限手动尺寸（contentScale < 0.80）：沿用像素路径，不抬到自动下限
-        if (pref.span == null && pref.w != null && pref.h != null && contentScale(pref.w, pref.h, item.meta.defaultW, item.meta.defaultH) < 0.8) {
-          return;
-        }
-        const span = pref.span && [2, 3, 4, 6].includes(pref.span)
-          ? pref.span
-          : spanForSize(pref.w ?? item.meta.defaultW, canvasW);
-        const page = Math.max(0, Math.floor(sourcePages[item.id] ?? 0));
-        const list = grouped.get(page) ?? [];
-        list.push({
-          id: item.id,
-          page,
-          span,
-          w: pref.w ?? item.meta.defaultW,
-          h: pref.h ?? item.meta.defaultH,
-          x: pref.x,
-          y: pref.y,
-          meta: item.meta,
-          pref,
-        });
-        grouped.set(page, list);
+      const result = computeFlowLayout({
+        ids,
+        widgets: state.widgets,
+        pages: state.pages,
+        metas,
+        canvasW: avail.w,
+        canvasH: avail.h,
+        activePage: state.activePage,
       });
-
-      // 默认卡的最低桌面高度：1410×771 下画布约 547px，矮窗时保持该逻辑高度并允许外层滚动
-      let virtualH = Math.max(availH, 547);
-      let maxPage = Math.max(0, ...Object.keys(sourcePages).map((id) => Math.floor(sourcePages[id] ?? 0)), state.activePage);
-      let spilled = 0;
-      let spillTarget: number | null = null;
-      const pxRects: Array<{ id: string; page: number; x: number; y: number; w: number; h: number; span: number }> = [];
-
-      [...grouped.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .forEach(([page, list]) => {
-          const ordered = [...list].sort((a, b) => a.y - b.y || a.x - b.x);
-          let queue = ordered;
-          let currentPage = page;
-          while (queue.length > 0) {
-            const chunk = queue.slice(0, PAGE_LIMIT);
-            const overflow = queue.slice(PAGE_LIMIT);
-            if (overflow.length > 0) {
-              maxPage += 1;
-              spillTarget = spillTarget == null ? maxPage : spillTarget;
-              spilled += overflow.length;
-            }
-            let cx = 32;
-            let cy = 16;
-            let rowH = 0;
-            const usableRight = canvasW - 32;
-            chunk.forEach((item) => {
-              const meta = item.meta;
-              const maxW = Math.max(meta.minW, meta.maxWidth);
-              const maxH = Math.max(meta.minH, meta.maxH);
-              let w = Math.min(maxW, Math.max(meta.minW, spanWidth(item.span, canvasW)));
-              let h = Math.min(maxH, Math.max(meta.minH, item.pref.h ?? autoCardSize(meta).h));
-              // 自动路径 contentScale 不低于 0.80：不够就抬到 0.80 对应的尺寸（不靠缩字）
-              if (contentScale(w, h, meta.defaultW, meta.defaultH) < 0.8) {
-                w = Math.min(maxW, Math.max(w, Math.ceil(meta.defaultW * 0.8)));
-                h = Math.min(maxH, Math.max(h, Math.ceil(meta.defaultH * 0.8)));
-              }
-              if (w > usableRight - 32) {
-                // 极窄桌面放不下：顺移下一页
-                maxPage += 1;
-                spillTarget = spillTarget == null ? maxPage : spillTarget;
-                spilled += 1;
-                pxRects.push({ id: item.id, page: maxPage, x: 32, y: 16, w: Math.floor(usableRight - 32), h, span: item.span });
-                return;
-              }
-              if (cx + w > usableRight && cx > 32) {
-                cx = 32;
-                cy += rowH + 16;
-                rowH = 0;
-              }
-              pxRects.push({ id: item.id, page: currentPage, x: cx, y: cy, w: Math.floor(w), h: Math.ceil(h), span: item.span });
-              cx += Math.floor(w) + 16;
-              rowH = Math.max(rowH, Math.ceil(h));
-            });
-            if (chunk.length > 0) {
-              virtualH = Math.max(virtualH, cy + rowH + 16);
-            }
-            if (overflow.length === 0) break;
-            queue = overflow;
-            currentPage = maxPage;
-            // 后续 chunk 若仍超容量，再继续顺延
-          }
-        });
-
-      const entries = pxRects.map((rect) => ({
-        id: rect.id,
-        page: rect.page,
-        span: rect.span,
-        x: Math.min(0.98, Math.max(0.02, (rect.x + rect.w / 2) / canvasW)),
-        y: Math.min(0.97, Math.max(0.03, (rect.y + rect.h / 2) / virtualH)),
-        w: rect.w,
-        h: rect.h,
-      }));
-
       setSize((prev) =>
-        Math.abs(prev.w - canvasW) < 0.5 && Math.abs(prev.h - virtualH) < 0.5 ? prev : { w: canvasW, h: virtualH },
+        Math.abs(prev.w - result.width) < 0.5 && Math.abs(prev.h - result.height) < 0.5
+          ? prev
+          : { w: result.width, h: result.height },
       );
 
-      if (entries.length > 0) {
-        const changed = entries.some((entry) => {
-          // 与当前已渲染的 live 状态比较：即使派生结果回到基准值，也要写回 live，
-          // 否则上一个视口尺寸的派生坐标会残留（往返漂移根因）。
-          const pref = state.widgets[entry.id];
-          const oldPage = Math.floor(state.pages[entry.id] ?? 0);
-          if (!pref) return true;
-          return (
-            pref.span !== entry.span ||
-            pref.w !== entry.w ||
-            pref.h !== entry.h ||
-            oldPage !== entry.page ||
-            Math.abs(pref.x - entry.x) > 0.00005 ||
-            Math.abs(pref.y - entry.y) > 0.00005
-          );
-        });
-        if (changed) {
-          state.applyReflow(entries);
-          // 自动重排立即落盘，避免页面卸载时把旧布局再冲回存储
-          storageFlush();
+      const changed = result.entries.some((entry) => {
+        const pref = state.widgets[entry.id];
+        const oldPage = Math.floor(state.pages[entry.id] ?? 0);
+        if (!pref) return true;
+        return (
+          pref.span !== entry.span ||
+          pref.w !== entry.w ||
+          pref.h !== entry.h ||
+          oldPage !== entry.page ||
+          Math.abs(pref.x - entry.x) > 0.00005 ||
+          Math.abs(pref.y - entry.y) > 0.00005
+        );
+      });
+      if (changed) {
+        state.applyReflow(result.entries, result.activePage);
+        // 自动重排立即落盘，避免页面卸载时把旧布局再冲回存储
+        storageFlush();
+        if (result.spilled > 0 && result.spillTarget != null) {
+          const target = result.spillTarget;
+          state.pushToast({
+            title: trRef.current('layout.movedPage', { page: target + 1 }),
+            detail: trRef.current('layout.reflowSpill', { count: result.spilled }),
+            tone: 'info',
+            actionLabel: trRef.current('layout.goSee'),
+            action: () => state.setActivePage(target),
+          });
         }
-      }
-      if (spilled > 0 && spillTarget != null) {
-        const target = spillTarget;
-        state.pushToast({
-          title: trRef.current('layout.movedPage', { page: target + 1 }),
-          detail: trRef.current('layout.reflowSpill', { count: spilled }),
-          tone: 'info',
-          actionLabel: trRef.current('layout.goSee'),
-          action: () => state.setActivePage(target),
-        });
       }
     };
 
-    const busy = () =>
-      Boolean(useAppStore.getState().dragging) || document.body.dataset.resizing === 'true';
+        const busy = () =>
+          Boolean(useAppStore.getState().dragging) || document.body.dataset.resizing === 'true';
 
-    const schedule = () => {
-      if (document.visibilityState === 'hidden') return;
-      if (busy()) {
-        pending = true;
-        return;
-      }
-      window.clearTimeout(timer);
-      window.cancelAnimationFrame(raf);
-      raf = window.requestAnimationFrame(() => {
-        timer = window.setTimeout(() => {
+        const schedule = () => {
+          if (document.visibilityState === 'hidden') return;
           if (busy()) {
             pending = true;
             return;
           }
-          runReflow();
-        }, 150);
-      });
-    };
-    const onPointerUp = () => {
-      if (!pending) return;
-      pending = false;
-      schedule();
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') schedule();
-    };
+          window.clearTimeout(timer);
+          window.cancelAnimationFrame(raf);
+          raf = window.requestAnimationFrame(() => {
+            timer = window.setTimeout(() => {
+              if (busy()) {
+                pending = true;
+                return;
+              }
+              runReflow();
+            }, 150);
+          });
+        };
+        const onPointerUp = () => {
+          if (!pending) return;
+          pending = false;
+          schedule();
+        };
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') schedule();
+        };
 
-    window.addEventListener('resize', schedule);
-    window.visualViewport?.addEventListener('resize', schedule);
-    window.addEventListener('orientationchange', schedule);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
-    document.addEventListener('visibilitychange', onVisibility);
-    const onReflowNow = () => schedule();
-    window.addEventListener('lg:reflow-now', onReflowNow);
-    schedule();
-    return () => {
-      window.clearTimeout(timer);
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener('lg:reflow-now', onReflowNow);
-      window.removeEventListener('resize', schedule);
-      window.visualViewport?.removeEventListener('resize', schedule);
-      window.removeEventListener('orientationchange', schedule);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [stacked, avail.w, avail.h, spaceId, autoFit]);
+        window.addEventListener('resize', schedule);
+        window.visualViewport?.addEventListener('resize', schedule);
+        window.addEventListener('orientationchange', schedule);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+        document.addEventListener('visibilitychange', onVisibility);
+        const onReflowNow = () => schedule();
+        window.addEventListener('lg:reflow-now', onReflowNow);
+        schedule();
+        return () => {
+          window.clearTimeout(timer);
+          window.cancelAnimationFrame(raf);
+          window.removeEventListener('lg:reflow-now', onReflowNow);
+          window.removeEventListener('resize', schedule);
+          window.visualViewport?.removeEventListener('resize', schedule);
+          window.removeEventListener('orientationchange', schedule);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerUp);
+          document.removeEventListener('visibilitychange', onVisibility);
+        };
+      }, [stacked, avail.w, avail.h, spaceId, autoFit]);
 
-  /** 开卡后「去看看」：切到目标页并高亮新卡一小会儿 */
-  useEffect(() => {
-    let timer = 0;
-    const onHighlight = (event: Event) => {
-      const id = (event as CustomEvent<string>).detail;
-      if (!id) return;
-      setHighlightId(id);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setHighlightId(null), 2800);
-    };
-    window.addEventListener('lg:highlight-card', onHighlight);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('lg:highlight-card', onHighlight);
-    };
-  }, []);
+      /** 开卡后「去看看」：切到目标页并高亮新卡一小会儿 */
+      useEffect(() => {
+        let timer = 0;
+        const onHighlight = (event: Event) => {
+          const id = (event as CustomEvent<string>).detail;
+          if (!id) return;
+          setHighlightId(id);
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => setHighlightId(null), 2800);
+        };
+        window.addEventListener('lg:highlight-card', onHighlight);
+        return () => {
+          window.clearTimeout(timer);
+          window.removeEventListener('lg:highlight-card', onHighlight);
+        };
+      }, []);
 
-  /** 内置卡按注册表顺序，复制出来的副本排在后面；未知 id（旧版本遗留）直接忽略 */
-  const instances = useMemo<Instance[]>(() => {
-    const base = WIDGETS.map((meta) => ({ meta, id: meta.id, duplicate: false }));
-    const extras: Instance[] = [];
-    Object.keys(widgets).forEach((id) => {
-      if (!isDuplicateWidget(id)) return;
-      const meta = findWidget(widgetKind(id));
-      if (meta) extras.push({ meta, id, duplicate: true });
-    });
-    return [...base, ...extras];
-  }, [widgets]);
+      /** 内置卡按注册表顺序，复制出来的副本排在后面；未知 id（旧版本遗留）直接忽略 */
+      const instances = useMemo<Instance[]>(() => {
+        const base = WIDGETS.map((meta) => ({ meta, id: meta.id, duplicate: false }));
+        const extras: Instance[] = [];
+        Object.keys(widgets).forEach((id) => {
+          if (!isDuplicateWidget(id)) return;
+          const meta = findWidget(widgetKind(id));
+          if (meta) extras.push({ meta, id, duplicate: true });
+        });
+        return [...base, ...extras];
+      }, [widgets]);
 
-  const visible = instances.filter(
-    (item) => widgets[item.id]?.enabled ?? (!item.duplicate && item.meta.defaultEnabled !== false),
-  );
+      const visible = instances.filter(
+        (item) => widgets[item.id]?.enabled ?? (!item.duplicate && item.meta.defaultEnabled !== false),
+      );
 
-  const pageOf = (id: string) => Math.max(0, Math.floor(pages[id] ?? 0));
-  const pageCount = Math.max(1, ...visible.map((item) => pageOf(item.id) + 1), activePage + 1);
-  const pageItems = visible.filter((item) => pageOf(item.id) === activePage);
+      const pageOf = (id: string) => Math.max(0, Math.floor(pages[id] ?? 0));
+      const pageCount = Math.max(1, ...visible.map((item) => pageOf(item.id) + 1), activePage + 1);
+      const pageItems = visible.filter((item) => pageOf(item.id) === activePage);
 
-  /** W5-0 P0-2：首屏把卡片挂载切成小批（每帧 4 张），避免 33 卡同帧挂载造成长任务；最终视觉不变 */
-  const [mountedCount, setMountedCount] = useState(0);
-  useEffect(() => {
-    setMountedCount(0);
-    let cancelled = false;
-    let timer = 0;
-    const total = pageItems.length;
-    let done = 0;
-    const step = () => {
-      if (cancelled) return;
-      done = Math.min(total, done + 2);
-      setMountedCount(done);
-      if (done < total) timer = window.setTimeout(step, 16);
-    };
-    timer = window.setTimeout(step, 0);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-    // 只跟随页/空间/卡片数量变化重新分批，不因坐标微调重挂
-  }, [activePage, spaceId, pageItems.length]);
-  const shownItems = mountedCount >= pageItems.length ? pageItems : pageItems.slice(0, mountedCount);
-
-  /** 编辑模式重叠检测：按当前页可见卡片的实际中心与尺寸算 */
-  const overlapIds = useMemo(() => {
-    if (!editMode || size.w <= 0 || size.h <= 0) return [] as string[];
-    const rects = pageItems.map((item) => {
-      const pref = widgets[item.id];
-      const meta = item.meta;
-      const w = pref?.w ?? meta.defaultW;
-      const h = pref?.h ?? meta.defaultH;
-      const rect = centerToRect({ x: pref?.x ?? 0.5, y: pref?.y ?? 0.5, w, h }, size);
-      return { ...rect, id: item.id };
-    });
-    const ids = new Set<string>();
-    for (let i = 0; i < rects.length; i += 1) {
-      for (let j = i + 1; j < rects.length; j += 1) {
-        if (rectsOverlap(rects[i], rects[j], 4)) {
-          ids.add(rects[i].id);
-          ids.add(rects[j].id);
+      /** 编辑模式重叠检测：按当前页可见卡片的实际中心与尺寸算 */
+      const overlapIds = useMemo(() => {
+        if (!editMode || size.w <= 0 || size.h <= 0) return [] as string[];
+        const rects = pageItems.map((item) => {
+          const pref = widgets[item.id];
+          const meta = item.meta;
+          const w = pref?.w ?? meta.defaultW;
+          const h = pref?.h ?? meta.defaultH;
+          const rect = centerToRect({ x: pref?.x ?? 0.5, y: pref?.y ?? 0.5, w, h }, size);
+          return { ...rect, id: item.id };
+        });
+        const ids = new Set<string>();
+        for (let i = 0; i < rects.length; i += 1) {
+          for (let j = i + 1; j < rects.length; j += 1) {
+            if (rectsOverlap(rects[i], rects[j], 4)) {
+              ids.add(rects[i].id);
+              ids.add(rects[j].id);
+            }
+          }
         }
-      }
-    }
-    return [...ids];
-  }, [editMode, pageItems, widgets, size]);
+        return [...ids];
+      }, [editMode, pageItems, widgets, size]);
 
-  const renderStackedCard = (item: Instance) => {
-    const options = cardOptions[item.id];
-    const minHeight = Math.max(item.meta.id === 'frame' ? 120 : 0, item.meta.minH);
-    const highlight = highlightId === item.id;
-    return (
-      <div
-        key={item.id}
-        className="flex justify-center"
-        data-widget={item.id}
-        data-zen-core={item.id === 'clock' || item.id === 'focus' || item.id === 'todo' ? 'true' : 'false'}
-        data-contrast-card="true"
-        data-card-id={item.id}
-        data-min-h={item.meta.minH}
-        data-card-radius={options?.radius != null ? 'custom' : undefined}
-        data-card-border={options?.border === true ? 'on' : options?.border === false ? 'off' : undefined}
-        style={{
-          minHeight,
-          ...(item.meta.id === 'frame' && minHeight < 120 ? { aspectRatio: '16 / 9' } : {}),
-          ...(widgetText[item.id] ? { ['--lg-fg-rgb' as string]: rgbTriplet(widgetText[item.id]) } : {}),
-          ...(options?.radius != null ? { ['--lg-card-radius' as string]: `${options.radius}px` } : {}),
-          ...(options?.glass != null ? { ['--lg-card-glass' as string]: String(options.glass) } : {}),
-        }}
-      >
-        <div
-          className={cx('relative w-full max-w-full', highlight && 'rounded-glass ring-2 ring-[#E4B863]/[0.9]')}
-          style={{ minHeight, height: minHeight }}
-        >
-          <WidgetInstanceProvider value={item.id}>
-            <WidgetErrorBoundary cardId={item.id}>
-              <Suspense fallback={null}>
-                <item.meta.component />
-              </Suspense>
-            </WidgetErrorBoundary>
-          </WidgetInstanceProvider>
-          {editMode && (
-            <button
-              type="button"
-              onClick={() => selectCard(item.id)}
-              aria-label={`选中${item.meta.label}`}
-              aria-pressed={selectedCardId === item.id}
-              className={cx(
-                'absolute inset-0 z-10 rounded-glass bg-transparent p-0 focus:outline-none',
-                selectedCardId === item.id
-                  ? 'cursor-pointer ring-2 ring-[#E4B863]/[0.85] shadow-[0_0_0_1px_rgba(243,220,168,0.28),0_0_28px_rgba(228,184,99,0.22)]'
-                  : 'cursor-pointer ring-1 ring-[#E4B863]/[0.3]',
-              )}
-              style={options?.radius != null ? { borderRadius: `${options.radius}px` } : undefined}
-            />
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  if (stacked) {
-    /** 窄屏核心 8 卡（顺序固定）；其余折叠到「更多卡片」，折叠状态只在本组件里，不写回桌面布局 */
-    const CORE = CORE_NARROW_IDS;
-    const byId = new Map(visible.map((item) => [item.id, item]));
-    const core: Instance[] = [];
-    CORE.forEach((id) => {
-      const item = byId.get(id);
-      if (item) {
-        core.push(item);
-        byId.delete(id);
-      }
-    });
-    const rest = [...byId.values()];
-    // 核心卡被用户关掉时用其它卡补足 8 张，保证首屏不会空半屏
-    for (const item of rest) {
-      if (core.length >= 8) break;
-      core.push(item);
-      byId.delete(item.id);
-    }
-    const folded = [...byId.values()];
-    const columns = viewportW < 600 ? 1 : viewportW < 900 ? 2 : viewportW < 1200 ? 3 : 4;
-    return (
-      <div className="mt-2 pb-8" data-stacked="true" data-stacked-columns={columns}>
-        <p className="mb-2 px-1 text-[9.5px] leading-relaxed text-[rgb(var(--lg-fg-rgb)/0.45)]">{tr('narrow.coreHint')}</p>
-        <div className="grid items-stretch gap-2.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-          {core.map(renderStackedCard)}
-          {showMore && folded.map(renderStackedCard)}
-        </div>
-        {folded.length > 0 && (
-          <div className="mt-3 flex justify-center">
-            <button
-              type="button"
-              onClick={() => setShowMore((value) => !value)}
-              aria-expanded={showMore}
-              className="rounded-full border border-white/[0.14] bg-white/[0.06] px-3 py-1.5 text-[11px] text-[rgb(var(--lg-fg-rgb)/0.72)] hover:bg-white/[0.12]"
-            >
-              {showMore ? tr('narrow.hideMore') : tr('narrow.more', { count: folded.length })}
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <>
-      <div
-        ref={ref}
-        className="widget-canvas relative z-20 w-full"
-        style={{ height: size.h > 0 ? size.h : undefined, minHeight: size.h > 0 ? undefined : '100%' }}
-        data-edge-light={effects.edgeLight ? 'true' : 'false'}
-        data-window-focus={focused ? 'on' : 'off'}
-        data-edit-mode={editMode ? 'on' : 'off'}
-        data-page={activePage + 1}
-        data-page-count={pageCount}
-      >
-        {editMode && (
+      const renderStackedCard = (item: Instance) => {
+        const options = cardOptions[item.id];
+        const minHeight = Math.max(item.meta.id === 'frame' ? 120 : 0, item.meta.minH);
+        const highlight = highlightId === item.id;
+        return (
           <div
-            aria-hidden="true"
-            data-edit-guides="true"
-            className="pointer-events-none absolute inset-0 rounded-[26px]"
+            key={item.id}
+            className="flex justify-center"
+            data-widget={item.id}
+            data-zen-core={item.id === 'clock' || item.id === 'focus' || item.id === 'todo' ? 'true' : 'false'}
+            data-contrast-card="true"
+            data-card-id={item.id}
+            data-min-h={item.meta.minH}
+            data-card-radius={options?.radius != null ? 'custom' : undefined}
+            data-card-border={options?.border === true ? 'on' : options?.border === false ? 'off' : undefined}
             style={{
-              backgroundImage:
-                'repeating-linear-gradient(to right, rgba(228,184,99,0.13) 0, rgba(228,184,99,0.13) 1px, transparent 1px, transparent calc(100% / 12)), linear-gradient(to bottom, rgba(228,184,99,0.06) 1px, transparent 1px)',
-              backgroundSize: '100% 100%, 32px 32px',
-              maskImage: 'linear-gradient(90deg, transparent 0, #000 2%, #000 98%, transparent 100%)',
-              opacity: 0.85,
+              minHeight,
+              ...(item.meta.id === 'frame' && minHeight < 120 ? { aspectRatio: '16 / 9' } : {}),
+              ...(widgetText[item.id] ? { ['--lg-fg-rgb' as string]: rgbTriplet(widgetText[item.id]) } : {}),
+              ...(options?.radius != null ? { ['--lg-card-radius' as string]: `${options.radius}px` } : {}),
+              ...(options?.glass != null ? { ['--lg-card-glass' as string]: String(options.glass) } : {}),
             }}
-          />
-        )}
-        {editMode && overlapIds.length > 0 && (
-          <button
-            type="button"
-            data-overlap-banner="true"
-            aria-label={tr('layout.overlapLabel')}
-            onClick={() => window.dispatchEvent(new CustomEvent('lg:arrange-now'))}
-            className="pointer-events-auto absolute left-1/2 top-0 z-40 -translate-x-1/2 rounded-full border border-[#FFB4A8]/[0.5] bg-[#0A111F]/[0.9] px-3 py-1.5 text-[11px] text-[#FFB4A8] shadow-[0_10px_30px_rgba(3,7,18,0.45)] backdrop-blur-md hover:bg-[#0A111F]"
           >
-            {tr('layout.overlap', { count: overlapIds.length })}
-          </button>
-        )}
-        {size.w > 0 && (
-          shownItems.map((item) => (
-            <DraggableWidget
-              key={item.id}
-              instance={item}
-              size={size}
-              focused={focused}
-              editMode={editMode}
-              announce={setHint}
-              highlighted={highlightId === item.id}
-            />
-          ))
-        )}
-        {size.w > 0 && pageItems.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center" data-page-empty="true">
-            <div>
-              <p className="text-[13px] text-[rgb(var(--lg-fg-rgb)/0.68)]">{tr('pager.empty')}</p>
-              <p className="mt-1 text-[10.5px] text-[rgb(var(--lg-fg-rgb)/0.42)]">{tr('pager.emptyHint')}</p>
+            <div
+              className={cx('relative w-full max-w-full', highlight && 'rounded-glass ring-2 ring-[#E4B863]/[0.9]')}
+              style={{ minHeight, height: minHeight }}
+            >
+              <WidgetInstanceProvider value={item.id}>
+                <WidgetErrorBoundary cardId={item.id}>
+                  <Suspense fallback={null}>
+                    <item.meta.component />
+                  </Suspense>
+                </WidgetErrorBoundary>
+              </WidgetInstanceProvider>
+              {editMode && (
+                <button
+                  type="button"
+                  onClick={() => selectCard(item.id)}
+                  aria-label={`选中${item.meta.label}`}
+                  aria-pressed={selectedCardId === item.id}
+                  className={cx(
+                    'absolute inset-0 z-10 rounded-glass bg-transparent p-0 focus:outline-none',
+                    selectedCardId === item.id
+                      ? 'cursor-pointer ring-2 ring-[#E4B863]/[0.85] shadow-[0_0_0_1px_rgba(243,220,168,0.28),0_0_28px_rgba(228,184,99,0.22)]'
+                      : 'cursor-pointer ring-1 ring-[#E4B863]/[0.3]',
+                  )}
+                  style={options?.radius != null ? { borderRadius: `${options.radius}px` } : undefined}
+                />
+              )}
             </div>
           </div>
-        )}
-        <div className="sr-only" role="status" aria-live="polite">
-          {hint}
-        </div>
-      </div>
-      {showPager && (
-      <nav
-        aria-label={tr('pager.label')}
-        data-pager="true"
-        data-zen-hide="true"
-        className={cx(
-          'pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0A111F]/[0.62] px-2 py-1 text-[10px] text-white/65 backdrop-blur-[18px]',
-          editMode ? 'bottom-[66px]' : 'bottom-1',
-        )}
-      >
-        <button
-          type="button"
-          aria-label={tr('pager.prev')}
-          disabled={activePage <= 0}
-          onClick={() => setActivePage(activePage - 1)}
-          className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/[0.12] disabled:opacity-30"
-        >
-          ‹
-        </button>
-        {Array.from({ length: pageCount }, (_, index) => (
-          <button
-            key={index}
-            type="button"
-            data-page-btn={index + 1}
-            aria-label={tr('pager.page', { n: index + 1 })}
-            aria-current={index === activePage ? 'page' : undefined}
-            onClick={() => setActivePage(index)}
+        );
+      };
+
+      if (stacked) {
+        /** 窄屏核心 8 卡（顺序固定）；其余折叠到「更多卡片」，折叠状态只在本组件里，不写回桌面布局 */
+        const CORE = CORE_NARROW_IDS;
+        const byId = new Map(visible.map((item) => [item.id, item]));
+        const core: Instance[] = [];
+        CORE.forEach((id) => {
+          const item = byId.get(id);
+          if (item) {
+            core.push(item);
+            byId.delete(id);
+          }
+        });
+        const rest = [...byId.values()];
+        // 核心卡被用户关掉时用其它卡补足 8 张，保证首屏不会空半屏
+        for (const item of rest) {
+          if (core.length >= 8) break;
+          core.push(item);
+          byId.delete(item.id);
+        }
+        const folded = [...byId.values()];
+        const columns = viewportW < 600 ? 1 : viewportW < 900 ? 2 : viewportW < 1200 ? 3 : 4;
+        return (
+          <div className="mt-2 pb-8" data-stacked="true" data-stacked-columns={columns}>
+            <p className="mb-2 px-1 text-[9.5px] leading-relaxed text-[rgb(var(--lg-fg-rgb)/0.45)]">{tr('narrow.coreHint')}</p>
+            <div className="grid items-stretch gap-2.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+              {core.map(renderStackedCard)}
+              {showMore && folded.map(renderStackedCard)}
+            </div>
+            {folded.length > 0 && (
+              <div className="mt-3 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowMore((value) => !value)}
+                  aria-expanded={showMore}
+                  className="rounded-full border border-white/[0.14] bg-white/[0.06] px-3 py-1.5 text-[11px] text-[rgb(var(--lg-fg-rgb)/0.72)] hover:bg-white/[0.12]"
+                >
+                  {showMore ? tr('narrow.hideMore') : tr('narrow.more', { count: folded.length })}
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      return (
+        <>
+          <div
+            ref={ref}
+            className="widget-canvas relative z-20 w-full"
+            style={{ height: size.h > 0 ? size.h : undefined, minHeight: size.h > 0 ? undefined : '100%' }}
+            data-edge-light={effects.edgeLight ? 'true' : 'false'}
+            data-window-focus={focused ? 'on' : 'off'}
+            data-edit-mode={editMode ? 'on' : 'off'}
+            data-page={activePage + 1}
+            data-page-count={pageCount}
+          >
+            {editMode && (
+              <div
+                aria-hidden="true"
+                data-edit-guides="true"
+                className="pointer-events-none absolute inset-0 rounded-[26px]"
+                style={{
+                  backgroundImage:
+                    'repeating-linear-gradient(to right, rgba(228,184,99,0.13) 0, rgba(228,184,99,0.13) 1px, transparent 1px, transparent calc(100% / 12)), linear-gradient(to bottom, rgba(228,184,99,0.06) 1px, transparent 1px)',
+                  backgroundSize: '100% 100%, 32px 32px',
+                  maskImage: 'linear-gradient(90deg, transparent 0, #000 2%, #000 98%, transparent 100%)',
+                  opacity: 0.85,
+                }}
+              />
+            )}
+            {editMode && overlapIds.length > 0 && (
+              <button
+                type="button"
+                data-overlap-banner="true"
+                aria-label={tr('layout.overlapLabel')}
+                onClick={() => window.dispatchEvent(new CustomEvent('lg:arrange-now'))}
+                className="pointer-events-auto absolute left-1/2 top-0 z-40 -translate-x-1/2 rounded-full border border-[#FFB4A8]/[0.5] bg-[#0A111F]/[0.9] px-3 py-1.5 text-[11px] text-[#FFB4A8] shadow-[0_10px_30px_rgba(3,7,18,0.45)] backdrop-blur-md hover:bg-[#0A111F]"
+              >
+                {tr('layout.overlap', { count: overlapIds.length })}
+              </button>
+            )}
+            {size.w > 0 && (
+              pageItems.map((item) => (
+                <DraggableWidget
+                  key={item.id}
+                  instance={item}
+                  size={size}
+                  focused={focused}
+                  editMode={editMode}
+                  announce={setHint}
+                  highlighted={highlightId === item.id}
+                />
+              ))
+            )}
+            {size.w > 0 && pageItems.length === 0 && (
+              <div className="pointer-events-none absolute inset-0 grid place-items-center px-6 text-center" data-page-empty="true">
+                <div>
+                  <p className="text-[13px] text-[rgb(var(--lg-fg-rgb)/0.68)]">{tr('pager.empty')}</p>
+                  <p className="mt-1 text-[10.5px] text-[rgb(var(--lg-fg-rgb)/0.42)]">{tr('pager.emptyHint')}</p>
+                </div>
+              </div>
+            )}
+            <div className="sr-only" role="status" aria-live="polite">
+              {hint}
+            </div>
+          </div>
+          {showPager && (
+          <nav
+            aria-label={tr('pager.label')}
+            data-pager="true"
+            data-zen-hide="true"
             className={cx(
-              'grid h-5 min-w-5 place-items-center rounded-full px-1.5 tnum transition-colors',
-              index === activePage ? 'bg-[#E4B863]/[0.28] text-[#F3DCA8]' : 'hover:bg-white/[0.12]',
+              'pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0A111F]/[0.62] px-2 py-1 text-[10px] text-white/65 backdrop-blur-[18px]',
+              editMode ? 'bottom-[66px]' : 'bottom-1',
             )}
           >
-            {index + 1}
-          </button>
-        ))}
-        <button
-          type="button"
-          aria-label={tr('pager.next')}
-          disabled={activePage >= pageCount - 1}
-          onClick={() => setActivePage(activePage + 1)}
-          className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/[0.12] disabled:opacity-30"
-        >
-          ›
-        </button>
-      </nav>
-      )}
-    </>
-  );
-}
+            <button
+              type="button"
+              aria-label={tr('pager.prev')}
+              disabled={activePage <= 0}
+              onClick={() => setActivePage(activePage - 1)}
+              className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/[0.12] disabled:opacity-30"
+            >
+              ‹
+            </button>
+            {Array.from({ length: pageCount }, (_, index) => (
+              <button
+                key={index}
+                type="button"
+                data-page-btn={index + 1}
+                aria-label={tr('pager.page', { n: index + 1 })}
+                aria-current={index === activePage ? 'page' : undefined}
+                onClick={() => setActivePage(index)}
+                className={cx(
+                  'grid h-5 min-w-5 place-items-center rounded-full px-1.5 tnum transition-colors',
+                  index === activePage ? 'bg-[#E4B863]/[0.28] text-[#F3DCA8]' : 'hover:bg-white/[0.12]',
+                )}
+              >
+                {index + 1}
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-label={tr('pager.next')}
+              disabled={activePage >= pageCount - 1}
+              onClick={() => setActivePage(activePage + 1)}
+              className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/[0.12] disabled:opacity-30"
+            >
+              ›
+            </button>
+          </nav>
+          )}
+        </>
+      );
+    }
