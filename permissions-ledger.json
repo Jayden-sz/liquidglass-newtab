@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "extensionVersion": "2.1.0",
-  "updatedAt": "2026-12-23",
+  "extensionVersion": "2.1.1",
+  "updatedAt": "2026-12-27",
   "permissions": [
     {
       "id": "storage",

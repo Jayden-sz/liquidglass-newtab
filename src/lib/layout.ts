@@ -231,6 +231,18 @@ export interface FlowLayoutResult {
 
 const VALID_SPANS = new Set([2, 3, 4, 6]);
 export const MAX_LAYOUT_PAGE = 63;
+const MIN_CANVAS_W = 320;
+const MIN_CANVAS_H = 547;
+
+/** 画布可用尺寸兜底：无论是否启用自动适配，卡片渲染都需要一个有效的像素画布 */
+export function canvasSizeForViewport(width: number, height: number): { w: number; h: number } {
+  const safeWidth = Number.isFinite(width) ? width : 0;
+  const safeHeight = Number.isFinite(height) ? height : 0;
+  return {
+    w: Math.max(MIN_CANVAS_W, Math.round(safeWidth)),
+    h: Math.max(MIN_CANVAS_H, Math.round(safeHeight)),
+  };
+}
 
 function safePage(value: unknown): number {
   const page = Number(value);
@@ -268,8 +280,7 @@ export function isManualFlowCard(pref: FlowWidgetPref | undefined, meta: FlowWid
  * - 当前页被掏空时自动落到最近的可见页。
  */
 export function computeFlowLayout(input: FlowLayoutInput): FlowLayoutResult {
-  const canvasW = Math.max(320, Math.round(input.canvasW));
-  const availH = Math.max(240, Math.round(input.canvasH));
+  const { w: canvasW, h: baseCanvasH } = canvasSizeForViewport(input.canvasW, input.canvasH);
   const pageLimit = Math.max(1, Math.min(PAGE_LIMIT, Math.floor(input.pageLimit ?? PAGE_LIMIT)));
 
   type FlowItem = {
@@ -315,7 +326,7 @@ export function computeFlowLayout(input: FlowLayoutInput): FlowLayoutResult {
     grouped.set(page, list);
   });
 
-  let virtualH = Math.max(availH, 547);
+  let virtualH = baseCanvasH;
   let spilled = 0;
   let spillTarget: number | null = null;
   const pxRects: Array<{ id: string; page: number; x: number; y: number; w: number; h: number; span: number }> = [];

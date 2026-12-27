@@ -18,6 +18,7 @@ import { cx } from '../lib/format';
 import { rgbTriplet } from '../lib/color';
 import {
   CORE_NARROW_IDS,
+  canvasSizeForViewport,
   centerToRect,
   computeFlowLayout,
   rectsOverlap,
@@ -737,8 +738,13 @@ export function WidgetCanvas({ stacked }: { stacked: boolean }) {
     const runReflow = () => {
       if (document.visibilityState === 'hidden') return;
       const state = useAppStore.getState();
-      // 关闭自动适配后保持当前像素/span 布局，窄窗允许横向滚动
-      if (!state.autoFit) return;
+      // 关闭自动适配后保持当前像素/span 布局，窄窗允许横向滚动；
+      // 仍必须同步画布尺寸，否则 size.w 一直是 0，卡片会被渲染门槛全部拦掉
+      if (!state.autoFit) {
+        const next = canvasSizeForViewport(avail.w, avail.h);
+        setSize((prev) => (Math.abs(prev.w - next.w) < 0.5 && Math.abs(prev.h - next.h) < 0.5 ? prev : next));
+        return;
+      }
 
       const ids: string[] = [];
       const metas: Record<string, FlowWidgetMeta> = {};

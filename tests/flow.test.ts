@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canvasSizeForViewport,
   clampActivePage,
   computeFlowLayout,
   isManualFlowCard,
@@ -94,4 +95,11 @@ test('very narrow canvas spills oversized cards without looping', () => {
   assert.equal(result.entries.length, 3);
   assert.ok(result.entries.every((entry) => Number.isFinite(entry.x) && entry.w > 0));
   assert.ok(result.entries.every((entry) => entry.page >= 0 && entry.page <= 63));
+});
+
+test('canvasSizeForViewport always returns a drawable canvas size', () => {
+  assert.deepEqual(canvasSizeForViewport(1346, 581), { w: 1346, h: 581 });
+  assert.deepEqual(canvasSizeForViewport(0, 0), { w: 320, h: 547 });
+  assert.deepEqual(canvasSizeForViewport(Number.NaN, Number.POSITIVE_INFINITY), { w: 320, h: 547 });
+  assert.deepEqual(canvasSizeForViewport(410.4, 320.6), { w: 410, h: 547 });
 });
