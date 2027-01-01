@@ -43,7 +43,15 @@ async function jsonFetch<T>(url: string): Promise<T> {
   }
 }
 
+const WEATHER_KINDS: readonly WeatherKind[] = ['clear', 'cloud', 'rain', 'snow', 'storm', 'fog'];
+const isWeatherKind = (value: unknown): value is WeatherKind =>
+  typeof value === 'string' && (WEATHER_KINDS as readonly string[]).includes(value);
+const isFiniteNum = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+const arr = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
 export function kindOf(code: number): WeatherKind {
+  if (!isFiniteNum(code)) return 'cloud';
   if (code === 0 || code === 1) return 'clear';
   if (code === 2 || code === 3) return 'cloud';
   if (code === 45 || code === 48) return 'fog';
@@ -87,22 +95,77 @@ interface OpenMeteoResponse {
   };
 }
 
-const round = (value: number | undefined) => Math.round(value ?? 0);
+const round = (value: unknown, fallback = 0) => (isFiniteNum(value) ? Math.round(value) : fallback);
 
-function parseDays(daily: NonNullable<OpenMeteoResponse['daily']>): DailyForecast[] {
-  const dates = daily.time ?? [];
+function parseDays(daily: Partial<NonNullable<OpenMeteoResponse['daily']>> | null | undefined): DailyForecast[] {
+  const source = daily && typeof daily === 'object' ? daily : {};
+  const dates = arr<unknown>(source.time).filter((date): date is string => typeof date === 'string' && date.length >= 10);
+  const codes = arr<unknown>(source.weather_code);
+  const maxes = arr<unknown>(source.temperature_2m_max);
+  const mins = arr<unknown>(source.temperature_2m_min);
+  const precs = arr<unknown>(source.precipitation_probability_max);
   return dates.slice(0, 7).map((date, index) => {
-    const code = daily.weather_code?.[index] ?? 2;
+    const rawCode = codes[index];
+    const code = isFiniteNum(rawCode) ? rawCode : 2;
     return {
       date,
       code,
       kind: kindOf(code),
       label: labelOf(code),
-      max: round(daily.temperature_2m_max?.[index]),
-      min: round(daily.temperature_2m_min?.[index]),
-      precipitation: Math.min(100, Math.max(0, round(daily.precipitation_probability_max?.[index]))),
+      max: round(maxes[index]),
+      min: round(mins[index]),
+      precipitation: Math.min(100, Math.max(0, round(precs[index]))),
     };
   });
+}
+
+/** 校验缓存或接口数据，坏字段返回 null / 安全默认值，绝不让残缺数据进入渲染 */
+export function parseWeatherSnapshot(value: unknown): WeatherSnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (
+    !isFiniteNum(raw.temp) ||
+    !isFiniteNum(raw.feels) ||
+    !isFiniteNum(raw.humidity) ||
+    !isFiniteNum(raw.wind) ||
+    !isFiniteNum(raw.code) ||
+    !isFiniteNum(raw.updatedAt)
+  ) {
+    return null;
+  }
+  if (!Array.isArray(raw.days)) return null;
+  const days: DailyForecast[] = [];
+  for (const entry of raw.days.slice(0, 7)) {
+    if (!entry || typeof entry !== 'object') return null;
+    const day = entry as Record<string, unknown>;
+    if (typeof day.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day.date) || !isFiniteNum(day.max) || !isFiniteNum(day.min) || !isFiniteNum(day.precipitation)) {
+      return null;
+    }
+    const code = isFiniteNum(day.code) ? day.code : 2;
+    days.push({
+      date: day.date,
+      code,
+      kind: isWeatherKind(day.kind) ? day.kind : kindOf(code),
+      label: typeof day.label === 'string' && day.label ? day.label : labelOf(code),
+      max: Math.round(day.max),
+      min: Math.round(day.min),
+      precipitation: Math.min(100, Math.max(0, Math.round(day.precipitation))),
+    });
+  }
+  const code = raw.code;
+  return {
+    temp: Math.round(raw.temp),
+    feels: Math.round(raw.feels),
+    humidity: Math.round(raw.humidity),
+    wind: Math.round(raw.wind),
+    code,
+    kind: isWeatherKind(raw.kind) ? raw.kind : kindOf(code),
+    label: typeof raw.label === 'string' && raw.label ? raw.label : labelOf(code),
+    place: typeof raw.place === 'string' ? raw.place : '',
+    updatedAt: raw.updatedAt,
+    isDay: typeof raw.isDay === 'boolean' ? raw.isDay : true,
+    days,
+  };
 }
 
 export async function fetchWeather(
@@ -110,33 +173,36 @@ export async function fetchWeather(
   lon: number,
   place: string,
 ): Promise<WeatherSnapshot> {
+  if (!isFiniteNum(lat) || !isFiniteNum(lon)) throw new Error('无效的天气坐标');
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
     '&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day' +
     '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max' +
     '&forecast_days=7&timezone=auto';
-  const data = await jsonFetch<OpenMeteoResponse>(url);
-  const current = data.current ?? {};
-  const code = current.weather_code ?? 2;
+  const data = (await jsonFetch<OpenMeteoResponse>(url)) ?? {};
+  const current = data.current && typeof data.current === 'object' ? data.current : {};
+  const code = isFiniteNum(current.weather_code) ? current.weather_code : 2;
   return {
     temp: round(current.temperature_2m),
-    feels: round(current.apparent_temperature ?? current.temperature_2m),
+    feels: round(isFiniteNum(current.apparent_temperature) ? current.apparent_temperature : current.temperature_2m),
     humidity: round(current.relative_humidity_2m),
     wind: round(current.wind_speed_10m),
     code,
     kind: kindOf(code),
     label: labelOf(code),
-    place,
+    place: typeof place === 'string' ? place : '',
     updatedAt: Date.now(),
-    isDay: (current.is_day ?? 1) === 1,
-    days: parseDays(data.daily ?? {}),
+    isDay: current.is_day === undefined ? true : current.is_day === 1 || (current.is_day as unknown) === true,
+    days: parseDays(data.daily),
   };
 }
 
 /** 2026-12-14 → 今天 / 明天 / 周四 */
 export function dayLabel(date: string, today = new Date()): string {
-  const target = new Date(`${date}T00:00:00`);
-  if (Number.isNaN(target.getTime())) return date.slice(5);
+  const text = typeof date === 'string' ? date : '';
+  if (!text) return '';
+  const target = new Date(`${text}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return text;
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const diff = Math.round((target.getTime() - start.getTime()) / 86_400_000);
   if (diff === 0) return '今天';
@@ -156,7 +222,7 @@ export async function reverseGeocode(lat: number, lon: number): Promise<string |
     const url =
       'https://api.bigdatacloud.net/data/reverse-geocode-client' +
       `?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&localityLanguage=zh`;
-    const data = await jsonFetch<ReverseGeo>(url);
+    const data = (await jsonFetch<ReverseGeo>(url)) ?? {};
     return data.city || data.locality || data.principalSubdivision || null;
   } catch {
     return null;
@@ -175,8 +241,10 @@ export async function geocodeCity(name: string): Promise<{ lat: number; lon: num
     trimmed,
   )}&count=1&language=zh&format=json`;
   const data = await jsonFetch<GeoSearch>(url);
-  const hit = data.results?.[0];
-  if (!hit) return null;
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const hit = results[0];
+  if (!hit || !isFiniteNum(hit.latitude) || !isFiniteNum(hit.longitude)) return null;
+  if (hit.latitude < -90 || hit.latitude > 90 || hit.longitude < -180 || hit.longitude > 180) return null;
   return {
     lat: hit.latitude,
     lon: hit.longitude,

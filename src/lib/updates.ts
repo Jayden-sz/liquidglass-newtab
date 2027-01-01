@@ -3,7 +3,7 @@
 export const RELEASE_REPO = 'Jayden-sz/liquidglass-newtab';
 export const RELEASES_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`;
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
-export const FALLBACK_VERSION = '2.1.1';
+export const FALLBACK_VERSION = '2.1.2';
 export const RELEASE_DOWNLOAD_NAME = 'dist.zip';
 const CHECK_TIMEOUT_MS = 9000;
 
@@ -95,25 +95,30 @@ export function compareVersions(a: string, b: string): number {
   return comparePrerelease(left.pre, right.pre);
 }
 
-function safeHttpUrl(value: unknown): string | null {
+/** 更新链接只接受不带账号信息的 HTTPS 地址，避免把用户导向明文或伪装的下载源 */
+function safeHttpsUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   try {
     const parsed = new URL(value);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    return parsed.toString();
   } catch {
     return null;
   }
 }
 
+const isAbortError = (error: unknown): boolean =>
+  Boolean(error && typeof error === 'object' && 'name' in error && (error as { name?: string }).name === 'AbortError');
+
 export function evaluateRelease(currentVersion: string, release: ReleaseLike): UpdateResult {
   const latest = normalizeVersion(typeof release?.tag_name === 'string' ? release.tag_name : '');
   if (!latest) throw new UpdateCheckError('invalid');
   const current = normalizeVersion(currentVersion) || '0.0.0';
-  const releaseUrl = safeHttpUrl(release.html_url) ?? RELEASES_PAGE;
+  const releaseUrl = safeHttpsUrl(release.html_url) ?? RELEASES_PAGE;
   const assets = Array.isArray(release.assets) ? (release.assets as ReleaseAssetLike[]) : [];
-  const preferred = assets.find((asset) => asset && asset.name === RELEASE_DOWNLOAD_NAME && safeHttpUrl(asset.browser_download_url));
-  const first = assets.find((asset) => asset && safeHttpUrl(asset.browser_download_url));
-  const downloadUrl = safeHttpUrl(preferred?.browser_download_url) ?? safeHttpUrl(first?.browser_download_url) ?? releaseUrl;
+  const preferred = assets.find((asset) => asset && asset.name === RELEASE_DOWNLOAD_NAME && safeHttpsUrl(asset.browser_download_url));
+  const first = assets.find((asset) => asset && safeHttpsUrl(asset.browser_download_url));
+  const downloadUrl = safeHttpsUrl(preferred?.browser_download_url) ?? safeHttpsUrl(first?.browser_download_url) ?? releaseUrl;
   return {
     current,
     latest,
@@ -143,13 +148,18 @@ export async function checkForUpdate(
       if (response.status === 404) throw new UpdateCheckError('not_found', response.status);
       throw new UpdateCheckError('http', response.status);
     }
-    const payload = (await response.json()) as ReleaseLike;
+    let payload: ReleaseLike;
+    try {
+      payload = (await response.json()) as ReleaseLike;
+    } catch (error) {
+      if (isAbortError(error)) throw new UpdateCheckError('timeout');
+      throw new UpdateCheckError('invalid', response.status);
+    }
+    if (!payload || typeof payload !== 'object') throw new UpdateCheckError('invalid', response.status);
     return evaluateRelease(currentVersion, payload);
   } catch (error) {
     if (error instanceof UpdateCheckError) throw error;
-    if (error && typeof error === 'object' && 'name' in error && (error as { name?: string }).name === 'AbortError') {
-      throw new UpdateCheckError('timeout');
-    }
+    if (isAbortError(error)) throw new UpdateCheckError('timeout');
     throw new UpdateCheckError('network');
   } finally {
     globalThis.clearTimeout(timer);

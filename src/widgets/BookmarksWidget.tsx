@@ -23,6 +23,16 @@ const hostOf = (url: string): string => {
   }
 };
 
+const isWebUrl = (url: unknown): url is string => {
+  if (typeof url !== 'string') return false;
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
 /** 书签：读浏览器书签栏与其它书签，点一条就在新标签页打开 */
 export function BookmarksWidget() {
   const [items, setItems] = useState<Mark[]>([]);
@@ -60,7 +70,7 @@ export function BookmarksWidget() {
           for (const node of nodes) {
             if (out.length >= 24) return;
             if (node.url) {
-              out.push({ id: node.id, title: node.title || hostOf(node.url), url: node.url, folder });
+              if (isWebUrl(node.url)) out.push({ id: node.id, title: node.title || hostOf(node.url), url: node.url, folder });
             } else if (node.children) {
               walk(node.children, folder || node.title || '书签');
             }
@@ -83,11 +93,19 @@ export function BookmarksWidget() {
   }, [load]);
 
   const open = (item: Mark) => {
+    if (!isWebUrl(item.url)) return;
     if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
       void chrome.tabs.create({ url: item.url });
       return;
     }
-    window.open(item.url, '_blank');
+    const popup = window.open(item.url, '_blank', 'noopener,noreferrer');
+    if (popup) {
+      try {
+        popup.opener = null;
+      } catch {
+        // 跨源窗口可能拒绝修改 opener
+      }
+    }
   };
 
   /** 文件夹分组：书签栏顶层分组名去重；「全部」保留原顺序 */

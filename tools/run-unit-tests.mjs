@@ -7,20 +7,26 @@ import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = await mkdtemp(path.join(tmpdir(), 'lg-unit-'));
-const bundled = path.join(outDir, 'flow.test.mjs');
+const bundles = [
+  { entry: 'flow.test.ts', out: 'flow.test.mjs' },
+  { entry: 'engine.test.ts', out: 'engine.test.mjs' },
+  { entry: 'store.test.ts', out: 'store.test.mjs' },
+];
 
 try {
-  await build({
-    entryPoints: [path.join(root, 'tests', 'flow.test.ts')],
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    outfile: bundled,
-    logLevel: 'silent',
-  });
+  for (const bundle of bundles) {
+    await build({
+      entryPoints: [path.join(root, 'tests', bundle.entry)],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      outfile: path.join(outDir, bundle.out),
+      logLevel: 'silent',
+    });
+  }
   const result = spawnSync(
     process.execPath,
-    ['--test', path.join(root, 'tests', 'updates.test.mjs'), bundled],
+    ['--test', path.join(root, 'tests', 'updates.test.mjs'), ...bundles.map((bundle) => path.join(outDir, bundle.out))],
     { stdio: 'inherit', cwd: root },
   );
   process.exitCode = result.status ?? 1;

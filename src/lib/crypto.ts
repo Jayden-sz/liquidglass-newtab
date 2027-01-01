@@ -40,9 +40,9 @@ async function createKey(): Promise<CryptoKey> {
   return key;
 }
 
-async function getKey(): Promise<CryptoKey | null> {
-  if (!hasSubtle()) return null;
+let keyInFlight: Promise<CryptoKey | null> | null = null;
 
+async function resolveKey(): Promise<CryptoKey | null> {
   const stored = (await storageGet([KEY_SLOT]))[KEY_SLOT];
   if (typeof stored !== 'string' || stored.length === 0) return createKey();
 
@@ -55,6 +55,17 @@ async function getKey(): Promise<CryptoKey | null> {
     // 密钥槽位损坏（被截断或不是合法 base64）时旧密文已经解不开，换一把新钥匙让之后的保存继续可用
     return createKey();
   }
+}
+
+/** 并发保存/读取共享同一次建钥或导入，避免各自生成密钥互相覆盖槽位；完成后不缓存，外部轮换密钥仍能生效 */
+function getKey(): Promise<CryptoKey | null> {
+  if (!hasSubtle()) return Promise.resolve(null);
+  if (!keyInFlight) {
+    keyInFlight = resolveKey().finally(() => {
+      keyInFlight = null;
+    });
+  }
+  return keyInFlight;
 }
 
 export async function encryptHistory<T>(value: T): Promise<void> {

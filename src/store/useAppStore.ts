@@ -6,6 +6,14 @@ import { normalizeHex } from '../lib/color';
 import { deleteBackgroundVideo } from '../lib/videoStore';
 import { resolveBackground, type Schedule, type WallpaperAsset } from '../lib/wallpaper';
 import type { CustomEngineInput } from '../lib/searchEngines';
+import {
+  CUSTOM_ENGINE_LIMIT,
+  hasKnownEngine,
+  sanitizeCustomEngine,
+  sanitizeCustomEngines,
+} from '../lib/searchEngines';
+import { BYOK_DEFAULT_ENDPOINT, validateByokEndpoint } from '../lib/byok';
+import { DEFAULT_DEEPSEEK_BASE_URL, normalizeDeepSeekBaseUrl } from '../lib/deepseek';
 import { isDuplicateWidget, nextInstanceId, widgetKind } from '../lib/widgets';
 import type { SpaceExport } from '../lib/spaceIO';
 import { presetById } from '../lib/backgroundPresets';
@@ -662,6 +670,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
+const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const safeEntries = (value: Record<string, unknown>): Array<[string, unknown]> =>
+  Object.entries(value).filter(([key]) => !UNSAFE_KEYS.has(key));
+
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 /** 快捷入口允许作为 <a href> 的协议；脚本协议（javascript: / data: / vbscript:）一律拒绝 */
 const SAFE_LINK = /^(https?:|file:|chrome-extension:|chrome:|edge:|about:)/i;
@@ -698,8 +710,8 @@ function repairQuickList(value: unknown): QuickItem[] {
 function repairCardOptions(value: unknown): CardOptionsMap {
   const out: CardOptionsMap = {};
   if (!isRecord(value)) return out;
-  Object.entries(value).forEach(([key, raw]) => {
-    if (!key || !isRecord(raw)) return;
+  safeEntries(value).forEach(([key, raw]) => {
+    if (!key || UNSAFE_KEYS.has(key) || !isRecord(raw)) return;
     const next: CardOptions = {};
     if (isFiniteNumber(raw.radius)) next.radius = Math.min(32, Math.max(0, Math.round(raw.radius)));
     if (isFiniteNumber(raw.glass)) next.glass = Math.min(1.6, Math.max(0.35, Math.round(raw.glass * 100) / 100));
@@ -769,9 +781,18 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
         ) as AppSettings['bg']['images'])
       : fallback;
   const scheduleRaw = rec(bgRaw.schedule);
+  const schedule: Schedule = {
+    enabled: bool(scheduleRaw.enabled, base.bg.schedule.enabled),
+    dayStart: Math.round(num(scheduleRaw.dayStart, base.bg.schedule.dayStart, 0, 23)),
+    nightStart: Math.round(num(scheduleRaw.nightStart, base.bg.schedule.nightStart, 0, 23)),
+    dayImageId: typeof scheduleRaw.dayImageId === 'string' ? scheduleRaw.dayImageId : null,
+    nightImageId: typeof scheduleRaw.nightImageId === 'string' ? scheduleRaw.nightImageId : null,
+    dayVideoId: typeof scheduleRaw.dayVideoId === 'string' ? scheduleRaw.dayVideoId : null,
+    nightVideoId: typeof scheduleRaw.nightVideoId === 'string' ? scheduleRaw.nightVideoId : null,
+  };
+  const carouselRaw = rec(bgRaw.carousel);
   const bg: AppSettings['bg'] = {
     ...base.bg,
-    ...bgRaw,
     mode,
     image: typeof bgRaw.image === 'string' ? bgRaw.image : null,
     videoName: typeof bgRaw.videoName === 'string' ? bgRaw.videoName : null,
@@ -790,15 +811,15 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
     videos: assets(bgRaw.videos, base.bg.videos),
     imageId: typeof bgRaw.imageId === 'string' ? bgRaw.imageId : null,
     videoId: typeof bgRaw.videoId === 'string' ? bgRaw.videoId : null,
-    schedule: { ...base.bg.schedule, ...scheduleRaw } as AppSettings['bg']['schedule'],
+    schedule,
     accent: typeof bgRaw.accent === 'string' && HEX_COLOR.test(bgRaw.accent) ? bgRaw.accent : null,
     topLuminance: num(bgRaw.topLuminance, base.bg.topLuminance, 0, 1),
     bottomLuminance: num(bgRaw.bottomLuminance, base.bg.bottomLuminance, 0, 1),
     carousel: {
-      enabled: bool(rec(bgRaw.carousel).enabled, base.bg.carousel.enabled),
-      order: rec(bgRaw.carousel).order === 'random' ? 'random' : 'seq',
-      intervalMin: [5, 15, 30, 60].includes(Number(rec(bgRaw.carousel).intervalMin))
-        ? (Number(rec(bgRaw.carousel).intervalMin) as CarouselSettings['intervalMin'])
+      enabled: bool(carouselRaw.enabled, base.bg.carousel.enabled),
+      order: carouselRaw.order === 'random' ? 'random' : 'seq',
+      intervalMin: [5, 15, 30, 60].includes(Number(carouselRaw.intervalMin))
+        ? (Number(carouselRaw.intervalMin) as CarouselSettings['intervalMin'])
         : base.bg.carousel.intervalMin,
     },
     preset: typeof bgRaw.preset === 'string' && presetById(bgRaw.preset) ? bgRaw.preset : null,
@@ -815,35 +836,33 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
 
   const widgetText: Record<string, string> = {};
   if (isRecord(source.widgetText)) {
-    Object.entries(source.widgetText).forEach(([key, value]) => {
-      if (key && typeof value === 'string' && HEX_COLOR.test(value)) widgetText[key] = value;
+    safeEntries(source.widgetText).forEach(([key, value]) => {
+      const id = key.slice(0, 64);
+      if (id && !UNSAFE_KEYS.has(id) && typeof value === 'string' && HEX_COLOR.test(value)) widgetText[id] = value;
     });
   }
 
   const searchRaw = rec(source.search);
-  const aiTargets: readonly string[] = ['deepseek', 'doubao', 'doubao-work', 'wenxin', 'yuanbao', 'kimi', 'qianwen'];
   const engines = Array.isArray(searchRaw.customEngines)
-    ? searchRaw.customEngines
-        .filter(
-          (item): item is CustomEngineInput =>
-            isRecord(item) &&
-            typeof item.id === 'string' &&
-            typeof item.name === 'string' &&
-            typeof item.template === 'string' &&
-            (item.target === undefined || (typeof item.target === 'string' && aiTargets.includes(item.target))),
-        )
-        .slice(0, 12)
+    ? sanitizeCustomEngines(searchRaw.customEngines)
     : base.search.customEngines;
-  const multiEngineIds = repairStringList(searchRaw.multiEngineIds).slice(0, 4);
+  const engineIdRaw = str(searchRaw.engineId, base.search.engineId).slice(0, 64);
+  const engineId = hasKnownEngine(engineIdRaw, engines) ? engineIdRaw : 'bing';
+  const multiEngineIds = repairStringList(searchRaw.multiEngineIds)
+    .filter((id) => hasKnownEngine(id, engines))
+    .slice(0, 4);
+  const fallbackMulti = base.search.multiEngineIds.filter((id) => hasKnownEngine(id, engines)).slice(0, 4);
+  const byokEndpointRaw = str(searchRaw.byokEndpoint, BYOK_DEFAULT_ENDPOINT).trim().slice(0, 300);
   const search: AppSettings['search'] = {
-    engineId: str(searchRaw.engineId, base.search.engineId),
+    engineId,
     customEngines: engines,
     hoverExpand: bool(searchRaw.hoverExpand, base.search.hoverExpand),
     multi: bool(searchRaw.multi, base.search.multi),
-    multiEngineIds: multiEngineIds.length ? multiEngineIds : [...base.search.multiEngineIds],
+    multiEngineIds: multiEngineIds.length ? multiEngineIds : fallbackMulti,
     historyAutoSearch: bool(searchRaw.historyAutoSearch, false),
     voiceEnabled: bool(searchRaw.voiceEnabled, false),
-    byokEndpoint: str(searchRaw.byokEndpoint, 'https://api.deepseek.com/v1/chat/completions').slice(0, 300),
+    byokEndpoint:
+      validateByokEndpoint(byokEndpointRaw) === null ? byokEndpointRaw : BYOK_DEFAULT_ENDPOINT,
     byokModel: str(searchRaw.byokModel, 'deepseek-chat').slice(0, 80),
     byokRemember: bool(searchRaw.byokRemember, false),
   };
@@ -860,8 +879,8 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
   const weather: AppSettings['weather'] = {
     useGeo: bool(weatherRaw.useGeo, base.weather.useGeo),
     city: str(weatherRaw.city, base.weather.city).slice(0, 24),
-    lat: isFiniteNumber(weatherRaw.lat) ? weatherRaw.lat : null,
-    lon: isFiniteNumber(weatherRaw.lon) ? weatherRaw.lon : null,
+    lat: isFiniteNumber(weatherRaw.lat) ? Math.min(90, Math.max(-90, weatherRaw.lat)) : null,
+    lon: isFiniteNumber(weatherRaw.lon) ? Math.min(180, Math.max(-180, weatherRaw.lon)) : null,
     label: str(weatherRaw.label, base.weather.label).slice(0, 40),
   };
 
@@ -869,7 +888,10 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
   const deepseek: AppSettings['deepseek'] = {
     mode: 'live',
     apiKey: str(dsRaw.apiKey, base.deepseek.apiKey),
-    baseUrl: str(dsRaw.baseUrl, base.deepseek.baseUrl),
+    baseUrl:
+      normalizeDeepSeekBaseUrl(dsRaw.baseUrl) ??
+      normalizeDeepSeekBaseUrl(base.deepseek.baseUrl) ??
+      DEFAULT_DEEPSEEK_BASE_URL,
   };
 
   const biliRaw = rec(source.bilibili);
@@ -930,8 +952,8 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
 
   const pages: Record<string, number> = {};
   if (isRecord(source.pages)) {
-    Object.entries(source.pages).forEach(([key, value]) => {
-      if (key && isFiniteNumber(value)) pages[key] = Math.max(0, Math.floor(value));
+    safeEntries(source.pages).forEach(([key, value]) => {
+      if (key && !UNSAFE_KEYS.has(key) && isFiniteNumber(value)) pages[key.slice(0, 64)] = Math.max(0, Math.floor(value));
     });
   }
   const activePage = num(source.activePage, base.activePage, 0, 63);
@@ -941,8 +963,8 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
     const item = rec(raw);
     const pagesRaw = rec(item.pages);
     const p: Record<string, number> = {};
-    Object.entries(pagesRaw).forEach(([key, value]) => {
-      if (key && isFiniteNumber(value)) p[key] = Math.max(0, Math.floor(value));
+    safeEntries(pagesRaw).forEach(([key, value]) => {
+      if (key && !UNSAFE_KEYS.has(key) && isFiniteNumber(value)) p[key.slice(0, 64)] = Math.max(0, Math.floor(value));
     });
     return {
       widgets: repairWidgets(item.widgets, fallback.widgets),
@@ -1330,21 +1352,46 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
 
       clearBackground: () => {
         const bg = get().bg;
-        void Promise.all(bg.videos.map((asset) => deleteBackgroundVideo(asset.id)));
-        set((state) => ({
-          bg: {
-            ...state.bg,
-            mode: 'mesh',
-            image: null,
-            videoName: null,
-            videoPoster: null,
-            videoId: null,
-            videoDeferredImage: null,
-            luminance: 0.16,
-            videoLuminance: 0.16,
-            dim: 0.12,
-          },
-        }));
+        void Promise.all(bg.videos.map((asset) => deleteBackgroundVideo(asset.id).catch(() => undefined)));
+        const nextBg: AppSettings['bg'] = {
+          ...bg,
+          mode: 'mesh',
+          image: null,
+          imageId: null,
+          images: [],
+          videos: [],
+          videoId: null,
+          videoName: null,
+          videoPoster: null,
+          videoDeferredImage: null,
+          luminance: 0.16,
+          videoLuminance: 0.16,
+          topLuminance: 0.16,
+          bottomLuminance: 0.16,
+          dim: 0.12,
+          accent: null,
+          schedule: { ...DEFAULT_SCHEDULE },
+          carousel: { ...bg.carousel, enabled: false },
+          preset: null,
+        };
+        set((state) => {
+          const nextSpaces: Record<SpaceId, SpaceData> = { ...state.spaces };
+          (Object.keys(nextSpaces) as SpaceId[]).forEach((id) => {
+            const space = nextSpaces[id];
+            if (!space) return;
+            if (id === state.spaceId) {
+              nextSpaces[id] = { ...space, bg: defaultSpaceBackground(nextBg) };
+            } else if (space.bg.videoId || space.bg.mode === 'video') {
+              // 视频库已整体清空，其余空间里引用视频的背景一并退回动态网格
+              nextSpaces[id] = {
+                ...space,
+                bg: { ...space.bg, mode: 'mesh', videoId: null, videoName: null, videoPoster: null },
+              };
+            }
+          });
+          return { bg: nextBg, spaces: nextSpaces };
+        });
+        get().syncBackground();
       },
 
       syncBackground: (at = new Date()) => {
@@ -1473,6 +1520,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           }
           const merged = { ...(next[id] ?? {}) };
           Object.entries(patch).forEach(([key, value]) => {
+            if (UNSAFE_KEYS.has(key)) return;
             if (value === undefined) delete merged[key as keyof CardOptions];
             else (merged as Record<string, unknown>)[key] = value;
           });
@@ -1901,8 +1949,8 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
           window.setTimeout(() => get().syncBackground(), 0);
           return {
             ...repaired,
-            // 导入/恢复永不覆盖本机 API Key
-            deepseek: { ...repaired.deepseek, apiKey: state.deepseek.apiKey },
+            // 导入/恢复永不覆盖本机 API Key 与余额接口地址，避免被外部 JSON 引导把密钥发往别的服务器
+            deepseek: { ...repaired.deepseek, apiKey: state.deepseek.apiKey, baseUrl: state.deepseek.baseUrl },
             editMode: false,
             selectedCardId: null,
             selectedCardIds: [],
@@ -1913,7 +1961,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
       setSearch: (patch) => set((state) => ({ search: { ...state.search, ...patch } })),
       importSpace: (payload) =>
         set((state) => {
-          const incoming = payload.settings;
+          const incoming: Record<string, unknown> = isRecord(payload.settings) ? payload.settings : {};
           const widgets = payload.layout.widgets;
           const pages = payload.layout.pages;
           const activePage = clampActivePageFor(widgets, pages, payload.layout.activePage);
@@ -1929,6 +1977,30 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
             topLuminance: state.bg.topLuminance,
             bottomLuminance: state.bg.bottomLuminance,
           };
+          // 只取允许导入的字段交给读档修复器深校验：坏 JSON 不会带进非法 URL、缺字段数据或伪造端点；
+          // 天气坐标清空，让组件按导入的城市重新地理编码，避免显示旧城市坐标的天气。
+          const weatherCandidate = isRecord(incoming.weather)
+            ? { ...incoming.weather, lat: null, lon: null, label: '' }
+            : undefined;
+          const cleaned = repairAppSettings(
+            {
+              text: incoming.text,
+              effects: incoming.effects,
+              cardTools: incoming.cardTools,
+              widgetText: incoming.widgetText,
+              cardOptions: incoming.cardOptions,
+              quick: incoming.quick,
+              quickFolders: incoming.quickFolders,
+              notes: incoming.notes,
+              todo: incoming.todo,
+              countdowns: incoming.countdowns,
+              habits: incoming.habits,
+              focus: incoming.focus,
+              weather: weatherCandidate,
+              deepseek: incoming.deepseek,
+            },
+            state as unknown as AppSettings,
+          );
           const current = state.spaces[state.spaceId] ?? emptySpace(state.spaceId, state.bg);
           const spaces: Record<SpaceId, SpaceData> = {
             ...state.spaces,
@@ -1953,32 +2025,21 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
             accent,
             bg: nextBg,
             spaces,
-            ...(incoming && typeof incoming.text === 'object' ? { text: { ...state.text, ...incoming.text } } : {}),
-            ...(incoming && typeof incoming.effects === 'object' ? { effects: { ...state.effects, ...incoming.effects } } : {}),
-            ...(incoming && typeof incoming.cardTools === 'object' ? { cardTools: { ...state.cardTools, ...incoming.cardTools } } : {}),
-            ...(incoming && incoming.widgetText && typeof incoming.widgetText === 'object' ? { widgetText: incoming.widgetText } : {}),
-            ...(incoming && incoming.cardOptions && typeof incoming.cardOptions === 'object' ? { cardOptions: incoming.cardOptions } : {}),
-            ...(incoming && Array.isArray(incoming.quick) ? { quick: incoming.quick } : {}),
-            ...(incoming && Array.isArray(incoming.quickFolders) ? { quickFolders: incoming.quickFolders } : {}),
-            ...(incoming && Array.isArray(incoming.notes) ? { notes: incoming.notes } : {}),
-            ...(incoming && Array.isArray(incoming.todo) ? { todo: incoming.todo } : {}),
-            ...(incoming && Array.isArray(incoming.countdowns) ? { countdowns: incoming.countdowns } : {}),
-            ...(incoming && Array.isArray(incoming.habits) ? { habits: incoming.habits } : {}),
-            ...(incoming && incoming.focus && typeof incoming.focus === 'object' ? { focus: { ...state.focus, ...incoming.focus } } : {}),
-            ...(incoming && incoming.weather && typeof incoming.weather === 'object'
-              ? { weather: { ...state.weather, ...incoming.weather } }
-              : {}),
-            ...(incoming && incoming.deepseek && typeof incoming.deepseek === 'object'
-              ? {
-                  deepseek: {
-                    ...state.deepseek,
-                    mode: incoming.deepseek.mode,
-                    baseUrl: incoming.deepseek.baseUrl,
-                    // 导入永不覆盖本机 API Key
-                    apiKey: state.deepseek.apiKey,
-                  },
-                }
-              : {}),
+            text: cleaned.text,
+            effects: cleaned.effects,
+            cardTools: cleaned.cardTools,
+            widgetText: cleaned.widgetText,
+            cardOptions: cleaned.cardOptions,
+            quick: cleaned.quick,
+            quickFolders: cleaned.quickFolders,
+            notes: cleaned.notes,
+            todo: cleaned.todo,
+            countdowns: cleaned.countdowns,
+            habits: cleaned.habits,
+            focus: cleaned.focus,
+            weather: cleaned.weather,
+            // 导入永不覆盖本机 API Key 与余额接口地址，防止被构造的空间文件外泄密钥
+            deepseek: { ...cleaned.deepseek, apiKey: state.deepseek.apiKey, baseUrl: state.deepseek.baseUrl },
             selectedCardId: null,
             cardSettingsOpen: false,
           };
@@ -2193,13 +2254,19 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
 
       setEngine: (id) => set((state) => ({ search: { ...state.search, engineId: id } })),
       addCustomEngine: (input) =>
-        set((state) => ({
-          search: {
-            ...state.search,
-            customEngines: [...state.search.customEngines.filter((item) => item.id !== input.id), input],
-            engineId: input.id,
-          },
-        })),
+        set((state) => {
+          const clean = sanitizeCustomEngine(input);
+          if (!clean) return {};
+          const exists = state.search.customEngines.some((item) => item.id === clean.id);
+          if (!exists && state.search.customEngines.length >= CUSTOM_ENGINE_LIMIT) return {};
+          return {
+            search: {
+              ...state.search,
+              customEngines: [...state.search.customEngines.filter((item) => item.id !== clean.id), clean],
+              engineId: clean.id,
+            },
+          };
+        }),
       removeCustomEngine: (id) =>
         set((state) => {
           const remaining = state.search.customEngines.filter((item) => item.id !== id);
@@ -2207,13 +2274,29 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
             search: {
               ...state.search,
               customEngines: remaining,
-              engineId: state.search.engineId === id ? 'bing' : state.search.engineId,
+              engineId:
+                state.search.engineId === id || !hasKnownEngine(state.search.engineId, remaining)
+                  ? 'bing'
+                  : state.search.engineId,
+              multiEngineIds: state.search.multiEngineIds.filter(
+                (item) => item !== id && hasKnownEngine(item, remaining),
+              ),
             },
           };
         }),
 
       setWeather: (patch) => set((state) => ({ weather: { ...state.weather, ...patch } })),
-      setDeepSeek: (patch) => set((state) => ({ deepseek: { ...state.deepseek, ...patch } })),
+      setDeepSeek: (patch) =>
+        set((state) => ({
+          deepseek: {
+            ...state.deepseek,
+            ...patch,
+            baseUrl:
+              patch.baseUrl !== undefined
+                ? normalizeDeepSeekBaseUrl(patch.baseUrl) ?? state.deepseek.baseUrl
+                : state.deepseek.baseUrl,
+          },
+        })),
       setBilibili: (patch) => set((state) => ({ bilibili: { ...state.bilibili, ...patch } })),
 
       addQuick: (item) => set((state) => ({ quick: mergeQuick(state.quick, [item]) })),
@@ -2731,42 +2814,79 @@ const HISTORY_KEYS = [
   'motionSpeed',
 ] as const;
 
-type HistorySnapshot = Pick<AppSettings, (typeof HISTORY_KEYS)[number]>;
+type HistoryKey = (typeof HISTORY_KEYS)[number];
+
+/** 背景只记录用户可控字段；图片/视频资源列表与解析后的亮度、poster 不进快照，避免历史里重复存大图 */
+const HISTORY_BG_KEYS = [
+  'mode',
+  'imageId',
+  'videoId',
+  'dim',
+  'grain',
+  'autoAdapt',
+  'blurOverride',
+  'schedule',
+  'carousel',
+  'preset',
+  'videoSound',
+  'videoDeferred',
+  'videoDeferredDelay',
+  'videoDeferredImage',
+] as const;
+
+type HistoryBg = Pick<AppSettings['bg'], (typeof HISTORY_BG_KEYS)[number]>;
+type HistorySnapshot = Pick<AppSettings, HistoryKey> & { bg: HistoryBg };
+
+function bgSnapshotOf(bg: AppSettings['bg']): HistoryBg {
+  const out = {} as HistoryBg;
+  for (const key of HISTORY_BG_KEYS) {
+    (out as unknown as Record<string, unknown>)[key] = key === 'preset' ? (bg.preset ?? null) : bg[key];
+  }
+  return out;
+}
 
 function snapshotOf(state: AppSettings): HistorySnapshot {
   const snapshot = {} as HistorySnapshot;
   for (const key of HISTORY_KEYS) {
-    (snapshot as Record<string, unknown>)[key] = structuredCloneSafe(state[key]);
+    (snapshot as unknown as Record<string, unknown>)[key] = structuredCloneSafe(state[key]);
   }
+  snapshot.bg = structuredCloneSafe(bgSnapshotOf(state.bg));
   return snapshot;
 }
 
-function sameSnapshot(a: HistorySnapshot, b: HistorySnapshot) {
-  return HISTORY_KEYS.every((key) => {
-    // 天气每次刷新都会换 label（定位/地名回填），不该因此多出一步撤销
-    if (key === 'weather') {
-      return (
-        a.weather.useGeo === b.weather.useGeo &&
-        a.weather.city === b.weather.city &&
-        a.weather.lat === b.weather.lat &&
-        a.weather.lon === b.weather.lon
-      );
+/** 天气每次刷新都会换 label（定位/地名回填），专注计时 tick 也不是用户操作，这些字段按语义比较 */
+function sameHistoryValue(key: HistoryKey, previous: unknown, current: unknown): boolean {
+  if (previous === current) return true;
+  if (key === 'weather') {
+    const a = previous as AppSettings['weather'];
+    const b = current as AppSettings['weather'];
+    return a.useGeo === b.useGeo && a.city === b.city && a.lat === b.lat && a.lon === b.lon;
+  }
+  if (key === 'focus') {
+    const a = previous as AppSettings['focus'];
+    const b = current as AppSettings['focus'];
+    return a.minutes === b.minutes && a.running === b.running && a.rounds === b.rounds;
+  }
+  try {
+    return JSON.stringify(previous) === JSON.stringify(current);
+  } catch {
+    return false;
+  }
+}
+
+function sameHistoryBg(a: HistoryBg, b: HistoryBg): boolean {
+  for (const key of HISTORY_BG_KEYS) {
+    if (a[key] === b[key]) continue;
+    if (key === 'schedule' || key === 'carousel') {
+      try {
+        if (JSON.stringify(a[key]) === JSON.stringify(b[key])) continue;
+      } catch {
+        // 无法序列化时按变化处理
+      }
     }
-    // 专注计时每次 tick 只写本地状态时不用担心：这里只在运行状态切换或分钟变化时比较
-    if (key === 'focus') {
-      return (
-        a.focus.minutes === b.focus.minutes &&
-        a.focus.running === b.focus.running &&
-        a.focus.rounds === b.focus.rounds
-      );
-    }
-    if (a[key] === b[key]) return true;
-    try {
-      return JSON.stringify(a[key]) === JSON.stringify(b[key]);
-    } catch {
-      return false;
-    }
-  });
+    return false;
+  }
+  return true;
 }
 
 const undoStack: HistorySnapshot[] = [];
@@ -2777,6 +2897,40 @@ let applyingHistory = false;
 let silentLayout = false;
 let historyReady = useAppStore.getState().hydrated;
 let lastSnapshot = snapshotOf(useAppStore.getState());
+/** 上一次见到的原始 state 引用；只有引用变化的键才重新克隆/比较 */
+const lastRefs = new Map<HistoryKey, unknown>();
+let lastBgRef: AppSettings['bg'] | null = null;
+
+function resetHistoryBaseline(state: AppSettings): void {
+  lastSnapshot = snapshotOf(state);
+  for (const key of HISTORY_KEYS) lastRefs.set(key, state[key]);
+  lastBgRef = state.bg;
+}
+resetHistoryBaseline(useAppStore.getState());
+
+/** 增量生成下一份历史快照：未变化的键直接复用旧快照的对象引用 */
+function advanceHistorySnapshot(state: AppSettings): HistorySnapshot {
+  let next: HistorySnapshot | null = null;
+  const editable = (): HistorySnapshot => {
+    if (!next) next = { ...lastSnapshot };
+    return next;
+  };
+  for (const key of HISTORY_KEYS) {
+    const raw = state[key];
+    if (raw === lastRefs.get(key)) continue;
+    lastRefs.set(key, raw);
+    if (sameHistoryValue(key, lastSnapshot[key], raw)) continue;
+    (editable() as unknown as Record<string, unknown>)[key] = structuredCloneSafe(raw);
+  }
+  if (state.bg !== lastBgRef) {
+    lastBgRef = state.bg;
+    const candidate = bgSnapshotOf(state.bg);
+    if (!sameHistoryBg(lastSnapshot.bg, candidate)) {
+      editable().bg = structuredCloneSafe(candidate);
+    }
+  }
+  return next ?? lastSnapshot;
+}
 
 function syncHistoryFlags() {
   const next = {
@@ -2822,14 +2976,26 @@ function scheduleHistoryCommit() {
 
 function applyHistorySnapshot(snapshot: HistorySnapshot) {
   applyingHistory = true;
-  useAppStore.setState({
-    ...snapshot,
-    // 撤销可能把当前选中的副本删掉，先收起单卡设置，避免面板指向不存在的卡
-    selectedCardId: null,
-    cardSettingsOpen: false,
-  });
-  applyingHistory = false;
-  lastSnapshot = snapshotOf(useAppStore.getState());
+  try {
+    const current = useAppStore.getState();
+    const { bg: bgSnapshot, ...historyFields } = snapshot;
+    const restoredBg: AppSettings['bg'] = {
+      ...current.bg,
+      ...structuredCloneSafe(bgSnapshot),
+    };
+    useAppStore.setState({
+      ...historyFields,
+      bg: restoredBg,
+      // 撤销可能把当前选中的副本删掉，先收起单卡设置，避免面板指向不存在的卡
+      selectedCardId: null,
+      cardSettingsOpen: false,
+    });
+    // 按恢复后的模式/选中资源重新解析当前图片、视频与亮度
+    useAppStore.getState().syncBackground();
+  } finally {
+    applyingHistory = false;
+    resetHistoryBaseline(useAppStore.getState());
+  }
 }
 
 function flushHistory() {
@@ -2886,24 +3052,22 @@ const unsubscribeHistory = useAppStore.subscribe((state) => {
   if (!historyReady) {
     if (state.hydrated) {
       historyReady = true;
-      lastSnapshot = snapshotOf(state);
+      resetHistoryBaseline(state);
       syncHistoryFlags();
     }
     return;
   }
-  if (applyingHistory) {
-    lastSnapshot = snapshotOf(state);
-    return;
-  }
+  if (applyingHistory) return;
   if (silentLayout) {
     // resize 自动重排只更新基线，不写入撤销栈，也不干扰用户后续 Ctrl+Z
-    lastSnapshot = snapshotOf(state);
+    resetHistoryBaseline(state);
     return;
   }
-  const next = snapshotOf(state);
-  if (sameSnapshot(lastSnapshot, next)) return;
-  if (!pendingBefore) pendingBefore = lastSnapshot;
+  const next = advanceHistorySnapshot(state);
+  if (next === lastSnapshot) return;
+  const previous = lastSnapshot;
   lastSnapshot = next;
+  if (!pendingBefore) pendingBefore = previous;
   // 新改动一旦发生，旧的重做分支就失效
   redoStack.length = 0;
   scheduleHistoryCommit();

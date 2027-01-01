@@ -41,6 +41,7 @@ export function QuickLaunchWidget() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const wheelLock = useRef(0);
+  const localRequestRef = useRef(0);
   const [box, setBox] = useState({ w: 0, h: 0, cardH: 0 });
   const [overflow, setOverflow] = useState(false);
   const [atBottom, setAtBottom] = useState(false);
@@ -132,15 +133,25 @@ export function QuickLaunchWidget() {
     return () => scroller.removeEventListener('wheel', onWheel);
   }, [scrollByStep]);
 
+  const closeLocalFolder = useCallback(() => {
+    localRequestRef.current += 1;
+    setLocalFolder(null);
+  }, []);
+
+  useEffect(() => () => {
+    // 卸载后让在途的本地文件夹读取失效
+    localRequestRef.current += 1;
+  }, []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (localFolder) setLocalFolder(null);
+      if (localFolder) closeLocalFolder();
       else setOpenFolder(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [localFolder]);
+  }, [localFolder, closeLocalFolder]);
 
   /** 本地文件 / 文件夹一旦点开就会离开首页：先确认一下，避免误触 */
   const requestOpenLocal = async (item: QuickItem) => {
@@ -159,11 +170,15 @@ export function QuickLaunchWidget() {
   const openLocal = async (item: QuickItem) => {
     if (!item.localKey) return;
     if (item.kind === 'dir') {
+      const requestId = localRequestRef.current + 1;
+      localRequestRef.current = requestId;
       setLocalFolder({ title: item.title, key: item.localKey, items: [], loading: true });
       try {
         const items = await listLocalFolder(item.localKey);
+        if (localRequestRef.current !== requestId) return;
         setLocalFolder({ title: item.title, key: item.localKey, items, loading: false });
       } catch (error) {
+        if (localRequestRef.current !== requestId) return;
         setLocalFolder({
           title: item.title,
           key: item.localKey,
@@ -425,7 +440,7 @@ export function QuickLaunchWidget() {
               <p className="truncate text-[11px] font-medium text-white/85">{localFolder.title}</p>
               <button
                 type="button"
-                onClick={() => setLocalFolder(null)}
+                onClick={closeLocalFolder}
                 aria-label="收起本地文件夹"
                 className="grid h-5 w-5 place-items-center rounded-full text-white/55 transition-colors duration-200 hover:bg-white/[0.12] hover:text-white"
               >

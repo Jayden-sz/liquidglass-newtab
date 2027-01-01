@@ -7,6 +7,7 @@ import {
   AI_TARGET_ICONS,
   AI_TARGET_LABELS,
   BUILTIN_ENGINES,
+  CUSTOM_ENGINE_LIMIT,
   GENERIC_ENGINE_ICON,
   customEngineFrom,
   validateTemplate,
@@ -542,6 +543,10 @@ export function SettingsSheet() {
   };
 
   const addEngine = () => {
+    if (search.customEngines.length >= CUSTOM_ENGINE_LIMIT) {
+      setEngError(`最多添加 ${CUSTOM_ENGINE_LIMIT} 个自定义搜索引擎`);
+      return;
+    }
     if (engTarget === 'web') {
       const problem = validateTemplate(engTemplate);
       if (problem) {
@@ -552,7 +557,7 @@ export function SettingsSheet() {
     const target = engTarget === 'web' ? undefined : engTarget;
     const name = engName.trim() || (target ? AI_TARGET_LABELS[target] : '自定义');
     addCustomEngine({
-      id: `c-${Date.now()}`,
+      id: `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name,
       template: engTarget === 'web' ? engTemplate : '',
       ...(target ? { target } : {}),

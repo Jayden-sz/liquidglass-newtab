@@ -140,7 +140,6 @@ export default function App() {
     root.setProperty('--lg-panel-solid', lightPanel ? '#F7F2E8' : '#0A0F1A');
     root.setProperty('--lg-panel-fg-rgb', lightPanel ? '33 27 20' : '245 239 226');
     root.setProperty('--lg-panel-border', lightPanel ? 'rgba(33,27,20,0.18)' : 'rgba(255,255,255,0.16)');
-    root.setProperty('--lg-panel-blur', '20px');
     root.setProperty('--lg-panel-soft', lightPanel ? 'rgba(33,27,20,0.07)' : 'rgba(255,255,255,0.07)');
     document.body.dataset.theme = theme;
     document.body.dataset.space = spaceId;
@@ -168,12 +167,6 @@ export default function App() {
     root.setProperty('--lg-card-frame', effects.cardFrame);
     root.setProperty('--lg-text-color', text.color);
     root.setProperty('--lg-text-auto-contrast', text.autoContrast ? '1' : '0');
-    // 兼容旧 token，供依赖 --glass-* 的样式直接读取
-    root.setProperty('--glass-blur', `${blur}px`);
-    root.setProperty('--glass-alpha', alpha.toFixed(4));
-    root.setProperty('--glass-border', border.toFixed(4));
-    root.setProperty('--glass-shade', shade.toFixed(4));
-    document.documentElement.dataset.glassBlur = String(blur);
   }, [
     bg.mode,
     bg.luminance,
@@ -356,7 +349,8 @@ export default function App() {
     void (async () => {
       // 串行执行，避免两个导入同时读到同一份旧 quick 而互相覆盖
       const migrated = await mergeLegacyQuick();
-      if (migrated > 0) pushToast({ title: `已迁移 ${migrated} 个快捷入口`, tone: 'ok' });      dedupeQuick();
+      if (migrated > 0) pushToast({ title: `已迁移 ${migrated} 个快捷入口`, tone: 'ok' });
+      dedupeQuick();
     })().catch((error) => {
       // 旧数据导入失败不该影响首屏使用
       console.warn('[lg] 导入旧快捷入口失败', error);
@@ -371,7 +365,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [hydrated]);
 
-  /** 玻璃参数唯一入口：自动适配 → 用户手调 → 写 CSS 变量 */
+  /** 兼容旧 --glass-* 令牌与 body 状态：只保留一份最终口径，避免两处 effect 互相覆盖 */
   useEffect(() => {
     const root = document.documentElement.style;
     const luminance = bg.mode === 'video' ? bg.videoLuminance : bg.luminance;
@@ -379,16 +373,18 @@ export default function App() {
       (bg.mode === 'image' || bg.mode === 'video') && bg.autoAdapt
         ? glassForLuminance(luminance)
         : null;
+    const blur = auto ? auto.blur : (bg.blurOverride ?? 6);
     root.setProperty('--glass-alpha', String(auto ? auto.alpha : 0.042));
     root.setProperty('--glass-border', String(auto ? auto.border : 0.12));
-    root.setProperty('--glass-blur', `${auto ? auto.blur : (bg.blurOverride ?? 6)}px`);
+    root.setProperty('--glass-blur', `${blur}px`);
     document.body.dataset.bg = bg.mode;
+    document.documentElement.dataset.glassBlur = String(blur);
     // 亮背景时自动加大暗化，保证白字对比度不会掉到边界以下
     root.setProperty('--glass-scrim', String(auto ? Math.max(bg.dim, auto.scrim) : bg.dim));
     // 玻璃内部的冷灰垫层：暗背景接近 0，亮背景最高 0.26
     const base = glassForLuminance(luminance);
     root.setProperty('--glass-shade', String(auto ? auto.shade : bg.mode === 'image' ? base.shade * 0.6 : 0));
-  }, [bg]);
+  }, [bg.autoAdapt, bg.blurOverride, bg.dim, bg.luminance, bg.mode, bg.videoLuminance]);
 
   /** 字体颜色：用户选色 + 对比度保护；全站文字走同一个 CSS 变量 */
   useEffect(() => {

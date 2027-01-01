@@ -20,9 +20,19 @@ export interface PreparedBackground {
 const MAX_EDGE = 2560;
 const SOFT_LIMIT = 3 * 1024 * 1024;
 
+function sourceSize(bitmap: ImageBitmap | HTMLImageElement): { w: number; h: number } {
+  if (typeof HTMLImageElement !== 'undefined' && bitmap instanceof HTMLImageElement) {
+    return { w: bitmap.naturalWidth || 0, h: bitmap.naturalHeight || 0 };
+  }
+  const candidate = bitmap as Partial<ImageBitmap>;
+  return { w: candidate.width ?? 0, h: candidate.height ?? 0 };
+}
+
 function drawScaled(bitmap: ImageBitmap | HTMLImageElement, maxEdge: number) {
-  const w = 'width' in bitmap ? bitmap.width : 0;
-  const h = 'height' in bitmap ? bitmap.height : 0;
+  const { w, h } = sourceSize(bitmap);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    throw new Error('图片尺寸无效');
+  }
   const scale = Math.min(1, maxEdge / Math.max(w, h));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(w * scale));
@@ -48,17 +58,26 @@ export interface CanvasStats {
 
 /** 采样平均亮度、上下区域亮度与主色；图片/视频统一走这一套统计 */
 export function analyzeCanvas(canvas: HTMLCanvasElement): CanvasStats {
+  const fallback: CanvasStats = { luminance: 0.18, accent: '#E4B863', topLuminance: 0.18, bottomLuminance: 0.18 };
+  if (!canvas || !Number.isFinite(canvas.width) || !Number.isFinite(canvas.height) || canvas.width <= 0 || canvas.height <= 0) {
+    return fallback;
+  }
   const sampleW = 64;
-  const sampleH = Math.max(1, Math.round((canvas.height / canvas.width) * sampleW));
+  const sampleH = Math.max(1, Math.min(64, Math.round((canvas.height / canvas.width) * sampleW)));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return { luminance: 0.18, accent: '#E4B863', topLuminance: 0.18, bottomLuminance: 0.18 };
+  if (!ctx) return fallback;
   const tmp = document.createElement('canvas');
   tmp.width = sampleW;
   tmp.height = sampleH;
   const tctx = tmp.getContext('2d', { willReadFrequently: true });
-  if (!tctx) return { luminance: 0.18, accent: '#E4B863', topLuminance: 0.18, bottomLuminance: 0.18 };
-  tctx.drawImage(canvas, 0, 0, sampleW, sampleH);
-  const pixels = tctx.getImageData(0, 0, sampleW, sampleH).data;
+  if (!tctx) return fallback;
+  let pixels: Uint8ClampedArray;
+  try {
+    tctx.drawImage(canvas, 0, 0, sampleW, sampleH);
+    pixels = tctx.getImageData(0, 0, sampleW, sampleH).data;
+  } catch {
+    return fallback;
+  }
   let sum = 0;
   let weight = 0;
   let topSum = 0;
@@ -122,40 +141,54 @@ export async function prepareBackground(file: File): Promise<PreparedBackground>
   if (!file.type.startsWith('image/')) throw new Error('请选择图片文件');
   if (file.size > 30 * 1024 * 1024) throw new Error('图片超过 30MB，请先压缩');
 
-  const bitmap = await createImageBitmap(file).catch(async () => null);
+  let bitmap: ImageBitmap | null = null;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      bitmap = null;
+    }
+  }
   let source: ImageBitmap | HTMLImageElement;
   if (bitmap) {
     source = bitmap;
   } else {
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.src = url;
-    await img.decode();
-    source = img;
+    try {
+      img.src = url;
+      await img.decode();
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
     URL.revokeObjectURL(url);
+    source = img;
   }
 
-  const canvas = drawScaled(source, MAX_EDGE);
-  if ('close' in source) source.close();
+  try {
+    const canvas = drawScaled(source, MAX_EDGE);
+    let quality = 0.86;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (estimateBytes(dataUrl) > SOFT_LIMIT && quality > 0.55) {
+      quality -= 0.08;
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
 
-  let quality = 0.86;
-  let dataUrl = canvas.toDataURL('image/jpeg', quality);
-  while (estimateBytes(dataUrl) > SOFT_LIMIT && quality > 0.55) {
-    quality -= 0.08;
-    dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const stats = analyzeCanvas(canvas);
+    return {
+      dataUrl,
+      luminance: stats.luminance,
+      accent: stats.accent,
+      topLuminance: stats.topLuminance,
+      bottomLuminance: stats.bottomLuminance,
+      width: canvas.width,
+      height: canvas.height,
+      bytes: estimateBytes(dataUrl),
+    };
+  } finally {
+    if ('close' in source && typeof source.close === 'function') source.close();
   }
-
-  const stats = analyzeCanvas(canvas);
-  return {
-    dataUrl,
-    luminance: stats.luminance,
-    accent: stats.accent,
-    topLuminance: stats.topLuminance,
-    bottomLuminance: stats.bottomLuminance,
-    width: canvas.width,
-    height: canvas.height,
-    bytes: estimateBytes(dataUrl),
-  };
 }
 
 /** 亮度 → 玻璃参数：亮图需要更强的暗降与更厚的白玻璃，否则字压不住 */

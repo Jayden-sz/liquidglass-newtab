@@ -97,30 +97,38 @@ export function parseSpaceImport(text: string): SpaceExport | null {
     const item = raw as Record<string, unknown>;
     if (item.schema !== 'lg-space-v1') return null;
     const layout = item.layout as Record<string, unknown> | undefined;
-    if (!layout || typeof layout.widgets !== 'object' || !layout.widgets) return null;
-    const pagesRaw = (layout.pages ?? {}) as Record<string, unknown>;
+    if (!layout || typeof layout !== 'object' || !layout.widgets || typeof layout.widgets !== 'object') return null;
+    const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor']);
+    const pagesRaw = layout.pages && typeof layout.pages === 'object' ? (layout.pages as Record<string, unknown>) : {};
     const pages: Record<string, number> = {};
     Object.entries(pagesRaw).forEach(([key, value]) => {
-      if (key && typeof value === 'number' && Number.isFinite(value)) pages[key] = Math.max(0, Math.floor(value));
+      if (key && !unsafeKeys.has(key) && typeof value === 'number' && Number.isFinite(value)) {
+        pages[key.slice(0, 64)] = Math.max(0, Math.floor(value));
+      }
     });
     const widgetsRaw = layout.widgets as Record<string, unknown>;
     const widgets: WidgetPrefs = {};
     Object.entries(widgetsRaw).forEach(([id, value]) => {
-      if (!id || !value || typeof value !== 'object') return;
+      if (!id || unsafeKeys.has(id) || !value || typeof value !== 'object') return;
       const pref = value as Record<string, unknown>;
       if (typeof pref.x !== 'number' || typeof pref.y !== 'number' || !Number.isFinite(pref.x) || !Number.isFinite(pref.y)) return;
       widgets[id] = {
         enabled: pref.enabled !== false,
         x: Math.min(0.98, Math.max(0.02, pref.x)),
         y: Math.min(0.96, Math.max(0.04, pref.y)),
-        ...(typeof pref.w === 'number' && pref.w > 0 ? { w: Math.round(pref.w) } : {}),
-        ...(typeof pref.h === 'number' && pref.h > 0 ? { h: Math.round(pref.h) } : {}),
+        ...(typeof pref.w === 'number' && Number.isFinite(pref.w) && pref.w > 0 ? { w: Math.round(pref.w) } : {}),
+        ...(typeof pref.h === 'number' && Number.isFinite(pref.h) && pref.h > 0 ? { h: Math.round(pref.h) } : {}),
         ...(typeof pref.span === 'number' && [2, 3, 4, 6].includes(pref.span) ? { span: pref.span } : {}),
         ...(pref.manualSize === true ? { manualSize: true } : {}),
       };
     });
-    const bgRaw = (layout.bg ?? {}) as Record<string, unknown>;
-    const settingsRaw = (item.settings ?? {}) as Record<string, unknown>;
+    const bgRaw = layout.bg && typeof layout.bg === 'object' ? (layout.bg as Record<string, unknown>) : {};
+    const finiteOr = (value: unknown, fallback: number): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    const settingsRaw =
+      item.settings && typeof item.settings === 'object' && !Array.isArray(item.settings)
+        ? (item.settings as Record<string, unknown>)
+        : {};
     const exported = item as unknown as SpaceExport;
     return {
       schema: 'lg-space-v1',
@@ -136,14 +144,16 @@ export function parseSpaceImport(text: string): SpaceExport | null {
           mode: ['mesh', 'image', 'video'].includes(String(bgRaw.mode)) ? (bgRaw.mode as SpaceBackground['mode']) : 'mesh',
           imageId: typeof bgRaw.imageId === 'string' ? bgRaw.imageId : null,
           videoId: typeof bgRaw.videoId === 'string' ? bgRaw.videoId : null,
-          luminance: typeof bgRaw.luminance === 'number' ? bgRaw.luminance : 0.16,
+          luminance: Math.min(1, Math.max(0, finiteOr(bgRaw.luminance, 0.16))),
           videoName: null,
           videoPoster: null,
-          videoLuminance: typeof bgRaw.videoLuminance === 'number' ? bgRaw.videoLuminance : 0.16,
-          dim: typeof bgRaw.dim === 'number' ? Math.min(1, Math.max(0, bgRaw.dim)) : 0.12,
-          grain: typeof bgRaw.grain === 'number' ? Math.min(1, Math.max(0, bgRaw.grain)) : 0.025,
+          videoLuminance: Math.min(1, Math.max(0, finiteOr(bgRaw.videoLuminance, 0.16))),
+          dim: Math.min(1, Math.max(0, finiteOr(bgRaw.dim, 0.12))),
+          grain: Math.min(1, Math.max(0, finiteOr(bgRaw.grain, 0.025))),
           autoAdapt: bgRaw.autoAdapt !== false,
-          blurOverride: typeof bgRaw.blurOverride === 'number' ? Math.min(60, Math.max(0, bgRaw.blurOverride)) : null,
+          blurOverride: typeof bgRaw.blurOverride === 'number' && Number.isFinite(bgRaw.blurOverride)
+            ? Math.min(60, Math.max(0, bgRaw.blurOverride))
+            : null,
         },
       },
       settings: {

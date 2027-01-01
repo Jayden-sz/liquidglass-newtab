@@ -43,11 +43,39 @@ export function storageGet(keys: string[]): Promise<Record<string, unknown>> {
   return Promise.resolve(out);
 }
 
+const UNDEFINED_WRITE = '\u0000undefined';
+
+function serializeWrite(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? UNDEFINED_WRITE;
+  } catch {
+    return String(value);
+  }
+}
+
+/** 每个 key 按写入顺序记录自写值，FIFO 消费；连续写 A/B 时 A 的 onChanged 不会误判成外部写入 */
+const SELF_WRITE_LIMIT = 64;
+
+function trackSelfWrite(key: string, value: unknown): void {
+  const queue = selfWrites.get(key) ?? [];
+  queue.push(serializeWrite(value));
+  if (queue.length > SELF_WRITE_LIMIT) queue.splice(0, queue.length - SELF_WRITE_LIMIT);
+  selfWrites.set(key, queue);
+}
+
+function consumeSelfWrite(key: string, serialized: string): boolean {
+  const queue = selfWrites.get(key);
+  if (!queue || queue.length === 0 || queue[0] !== serialized) return false;
+  queue.shift();
+  if (queue.length === 0) selfWrites.delete(key);
+  return true;
+}
+
 export function storageSet(items: Record<string, unknown>): Promise<void> {
   if (hasChromeStorage()) {
     return new Promise((resolve) => {
       try {
-        for (const [key, value] of Object.entries(items)) selfWrites.set(key, JSON.stringify(value));
+        for (const [key, value] of Object.entries(items)) trackSelfWrite(key, value);
         chrome.storage.local.set(items, () => {
           const err = chrome.runtime?.lastError;
           if (err) {
@@ -85,6 +113,7 @@ export function storageRemove(keys: string[]): Promise<void> {
   if (hasChromeStorage()) {
     return new Promise((resolve) => {
       try {
+        for (const key of keys) trackSelfWrite(key, undefined);
         chrome.storage.local.remove(keys, () => {
           void chrome.runtime?.lastError;
           resolve();
@@ -106,8 +135,8 @@ export function storageRemove(keys: string[]): Promise<void> {
 
 const pending = new Map<string, unknown>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-/** 记录本页最近一次主动写出的值，用于区分「自己的写入」与「外部/导入直接改存储」 */
-const selfWrites = new Map<string, string>();
+/** 记录本页最近主动写出的值队列，用于区分「自己的写入」与「外部/导入直接改存储」 */
+const selfWrites = new Map<string, string[]>();
 
 function clearTimer(key: string): void {
   const timer = timers.get(key);
@@ -121,11 +150,8 @@ if (hasChromeStorage() && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     Object.entries(changes).forEach(([key, change]) => {
-      const serialized = JSON.stringify(change.newValue);
-      if (selfWrites.get(key) === serialized) {
-        selfWrites.delete(key);
-        return;
-      }
+      const serialized = serializeWrite(change.newValue);
+      if (consumeSelfWrite(key, serialized)) return;
       // 外部直接写入了更新的值（导入、快照恢复、测试注入）：丢弃本页旧 pending，防止卸载时反覆盖
       if (pending.has(key)) {
         clearTimer(key);

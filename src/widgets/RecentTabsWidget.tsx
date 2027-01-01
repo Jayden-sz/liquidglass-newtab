@@ -109,7 +109,7 @@ export function RecentTabsWidget() {
       if (chrome.windows?.update) chrome.windows.update(tab.windowId, { focused: true });
       return;
     }
-    window.open(tab.url, '_blank');
+    window.open(tab.url, '_blank', 'noopener,noreferrer');
   };
 
   return (

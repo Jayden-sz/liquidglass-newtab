@@ -13,6 +13,10 @@ export type EngineKind = 'web' | 'ai' | 'image';
 
 /** 多站同搜一次最多打开几个站点，避免一口气把标签栏塞满 */
 export const MULTI_SEARCH_LIMIT = 4;
+/** 自定义搜索引擎上限，导入与新增共用同一阈值 */
+export const CUSTOM_ENGINE_LIMIT = 12;
+
+const ENGINE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 export interface Engine {
   id: string;
@@ -67,8 +71,12 @@ export const AI_TARGET_NAMES: Record<AiTarget, string> = {
   qianwen: '千问',
 };
 
+export function isAiTarget(value: unknown): value is AiTarget {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(AI_TARGET_LABELS, value);
+}
+
 export function aiTargetName(target: AiTarget | null | undefined): string {
-  return target ? AI_TARGET_NAMES[target] : 'AI';
+  return target && isAiTarget(target) ? AI_TARGET_NAMES[target] : 'AI';
 }
 
 /** 豆包与豆包工作共用工作模式图标，不使用豆包大头像 */
@@ -193,24 +201,65 @@ export function engineHomeUrl(engine: Engine): string {
 }
 
 export function customEngineFrom(input: CustomEngineInput): Engine {
-  const name = input.name.trim() || '自定义';
-  if (input.target) {
+  const name = String(input.name ?? '').trim().slice(0, 24) || '自定义';
+  if (isAiTarget(input.target)) {
+    const target = input.target;
     return {
-      ...aiEngine(input.id, name, AI_TARGET_LABELS[input.target].slice(0, 2), input.target),
+      ...aiEngine(input.id, name, AI_TARGET_LABELS[target].slice(0, 2), target),
       custom: true,
     };
   }
-  const template = input.template.trim();
-  return {
-    id: input.id,
-    name,
-    glyph: name.slice(0, 1),
-    icon: GENERIC_ENGINE_ICON,
-    kind: 'web',
-    custom: true,
-    buildUrl: (query) =>
-      template.includes('%s') ? template.replace('%s', q(query)) : `${template}${q(query)}`,
-  };
+  const template = String(input.template ?? '').trim();
+  if (validateTemplate(template) === null) {
+    return {
+      id: input.id,
+      name,
+      glyph: name.slice(0, 1),
+      icon: GENERIC_ENGINE_ICON,
+      kind: 'web',
+      custom: true,
+      buildUrl: (query) => template.replace('%s', q(query)),
+    };
+  }
+  // 脏数据不能让搜索区在渲染时抛异常；退回内置网页搜索但仍保留其条目位置
+  const fallback = BUILTIN_ENGINES[0];
+  return { ...fallback, id: input.id, name, glyph: name.slice(0, 1), custom: true };
+}
+
+export function sanitizeCustomEngine(value: unknown): CustomEngineInput | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as Record<string, unknown>;
+  if (typeof item.id !== 'string' || !ENGINE_ID_PATTERN.test(item.id)) return null;
+  if (BUILTIN_ENGINES.some((engine) => engine.id === item.id)) return null;
+  if (typeof item.name !== 'string' || typeof item.template !== 'string') return null;
+  const name = item.name.trim().slice(0, 24) || '自定义';
+  const template = item.template.trim().slice(0, 500);
+  let target: AiTarget | undefined;
+  if (item.target !== undefined && item.target !== null && item.target !== '') {
+    if (!isAiTarget(item.target)) return null;
+    target = item.target;
+  }
+  if (!target && validateTemplate(template) !== null) return null;
+  if (target && template && validateTemplate(template) !== null) return null;
+  return target ? { id: item.id, name, template, target } : { id: item.id, name, template };
+}
+
+export function sanitizeCustomEngines(value: unknown): CustomEngineInput[] {
+  if (!Array.isArray(value)) return [];
+  const out: CustomEngineInput[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const clean = sanitizeCustomEngine(entry);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    out.push(clean);
+    if (out.length >= CUSTOM_ENGINE_LIMIT) break;
+  }
+  return out;
+}
+
+export function hasKnownEngine(id: string, custom: CustomEngineInput[]): boolean {
+  return BUILTIN_ENGINES.some((item) => item.id === id) || custom.some((item) => item.id === id);
 }
 
 export function findEngine(id: string, custom: CustomEngineInput[]): Engine | null {

@@ -297,6 +297,10 @@ export function computeFlowLayout(input: FlowLayoutInput): FlowLayoutResult {
 
   const grouped = new Map<number, FlowItem[]>();
   const occupiedPages = new Set<number>();
+  const orderIndex = new Map<string, number>();
+  input.ids.forEach((id, index) => {
+    if (!orderIndex.has(id)) orderIndex.set(id, index);
+  });
 
   input.ids.forEach((id) => {
     const meta = input.metas[id];
@@ -341,7 +345,12 @@ export function computeFlowLayout(input: FlowLayoutInput): FlowLayoutResult {
   [...grouped.entries()]
     .sort((a, b) => a[0] - b[0])
     .forEach(([sourcePage, list]) => {
-      const ordered = [...list].sort((a, b) => a.y - b.y || a.x - b.x || input.ids.indexOf(a.id) - input.ids.indexOf(b.id));
+      const ordered = [...list].sort(
+        (a, b) =>
+          a.y - b.y ||
+          a.x - b.x ||
+          (orderIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (orderIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+      );
       let queue = ordered;
       let currentPage = sourcePage;
       while (queue.length > 0) {

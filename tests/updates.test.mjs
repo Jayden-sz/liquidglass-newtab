@@ -84,6 +84,23 @@ test('checkForUpdate handles success, rate limit, and network errors', async () 
     () => checkForUpdate('2.1.0', async () => { const error = new Error('aborted'); error.name = 'AbortError'; throw error; }),
     (error) => error instanceof UpdateCheckError && error.code === 'timeout',
   );
+  await assert.rejects(
+    () => checkForUpdate('2.1.0', async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json'); } })),
+    (error) => error instanceof UpdateCheckError && error.code === 'invalid',
+  );
+});
+
+test('evaluateRelease only accepts credential-free HTTPS links', () => {
+  const result = evaluateRelease('2.1.0', {
+    tag_name: 'v2.2.0',
+    html_url: 'http://github.com/Jayden-sz/liquidglass-newtab/releases/tag/v2.2.0',
+    assets: [
+      { name: 'dist.zip', browser_download_url: 'https://user:pass@evil.example.com/dist.zip' },
+      { name: 'other.zip', browser_download_url: 'http://evil.example.com/dist.zip' },
+    ],
+  });
+  assert.equal(result.releaseUrl, RELEASES_PAGE);
+  assert.equal(result.downloadUrl, RELEASES_PAGE);
 });
 
 test('getCurrentVersion returns a non-empty fallback outside extension pages', () => {

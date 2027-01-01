@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, type Variants } from 'framer-motion';
 import { GlassCard } from '../components/GlassCard';
 import { useAppStore } from '../store/useAppStore';
-import { dayLabel, fetchWeather, geocodeCity, locate, reverseGeocode, type WeatherSnapshot } from '../lib/weather';
+import { dayLabel, fetchWeather, geocodeCity, locate, parseWeatherSnapshot, reverseGeocode, type WeatherSnapshot } from '../lib/weather';
 import { relativeMinutes } from '../lib/format';
 import { spring, useMotionOK, useTransition } from '../hooks/useMotion';
 import { WeatherIcon } from './WeatherIcon';
@@ -13,9 +13,7 @@ function readWeatherCache(): WeatherSnapshot | null {
   try {
     const raw = window.localStorage.getItem(WEATHER_CACHE_KEY);
     if (!raw) return null;
-    const data = JSON.parse(raw) as WeatherSnapshot;
-    if (!data || typeof data.temp !== 'number' || !Array.isArray(data.days)) return null;
-    return data;
+    return parseWeatherSnapshot(JSON.parse(raw) as unknown);
   } catch {
     return null;
   }

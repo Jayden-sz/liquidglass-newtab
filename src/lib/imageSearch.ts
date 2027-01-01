@@ -18,7 +18,17 @@ function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
+function isWebUrl(url: string): boolean {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function openTab(url: string): Promise<boolean> {
+  if (!isWebUrl(url)) return Promise.resolve(false);
   if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
     return new Promise((resolve) => {
       try {
@@ -28,7 +38,19 @@ function openTab(url: string): Promise<boolean> {
       }
     });
   }
-  return Promise.resolve(Boolean(window.open(url, '_blank', 'noopener,noreferrer')));
+  try {
+    // 不带 noopener 才能拿到返回值判断是否被拦截，随后立即切断 opener
+    const popup = window.open(url, '_blank');
+    if (!popup) return Promise.resolve(false);
+    try {
+      popup.opener = null;
+    } catch {
+      // 跨源窗口可能拒绝修改 opener
+    }
+    return Promise.resolve(true);
+  } catch {
+    return Promise.resolve(false);
+  }
 }
 
 export interface ReverseSearchResult {

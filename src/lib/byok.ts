@@ -65,6 +65,7 @@ export function validateByokEndpoint(endpoint: string): string | null {
   try {
     const url = new URL(endpoint.trim());
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'invalid-protocol';
+    if (url.username || url.password) return 'invalid-credentials';
     if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') return 'https-required';
     return null;
   } catch {
@@ -102,8 +103,8 @@ export async function streamByokChat(
     throw new Error(`http:${response.status}${detail ? ` ${detail.slice(0, 160)}` : ''}`);
   }
   if (!response.body) {
-    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const text = data.choices?.[0]?.message?.content || '';
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> } | null;
+    const text = data?.choices?.[0]?.message?.content || '';
     onDelta({ content: text, done: true });
     return text;
   }
@@ -112,6 +113,32 @@ export async function streamByokChat(
   const decoder = new TextDecoder();
   let buffer = '';
   let full = '';
+  let doneEmitted = false;
+  const emitDone = (): void => {
+    if (doneEmitted) return;
+    doneEmitted = true;
+    onDelta({ content: '', done: true });
+  };
+  const handleLine = (rawLine: string): void => {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload) return;
+    if (payload === '[DONE]') {
+      emitDone();
+      return;
+    }
+    try {
+      const parsed = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }> };
+      const piece = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? '';
+      if (piece) {
+        full += piece;
+        onDelta({ content: piece, done: false });
+      }
+    } catch {
+      // 忽略非 JSON 保活行
+    }
+  };
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -119,30 +146,15 @@ export async function streamByokChat(
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') {
-          onDelta({ content: '', done: true });
-          continue;
-        }
-        try {
-          const parsed = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }> };
-          const piece = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? '';
-          if (piece) {
-            full += piece;
-            onDelta({ content: piece, done: false });
-          }
-        } catch {
-          // 忽略非 JSON 保活行
-        }
-      }
+      for (const rawLine of lines) handleLine(rawLine);
     }
+    // 流结束时解码器可能还压着半个字符，且最后一行不一定带换行
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
   } finally {
     reader.releaseLock();
   }
-  onDelta({ content: '', done: true });
+  emitDone();
   return full;
 }
 

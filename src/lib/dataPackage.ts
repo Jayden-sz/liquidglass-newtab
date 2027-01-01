@@ -53,6 +53,7 @@ export interface DataSnapshot {
 }
 
 const SECRET_KEY_PATTERN = /^(?:apiKey|key|token|secret|password|authorization|deepseekApiKey)$/i;
+const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 
 /** 深拷贝并剔除密钥字段；任何导出/快照都经过这里。 */
 export function sanitizeSettings<T>(value: T): T {
@@ -60,13 +61,7 @@ export function sanitizeSettings<T>(value: T): T {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
-      if (SECRET_KEY_PATTERN.test(key)) return;
-      if (key === 'deepseek' && item && typeof item === 'object') {
-        const ds = { ...(item as Record<string, unknown>) };
-        delete ds.apiKey;
-        out[key] = sanitizeSettings(ds);
-        return;
-      }
+      if (UNSAFE_KEYS.has(key) || SECRET_KEY_PATTERN.test(key)) return;
       out[key] = sanitizeSettings(item);
     });
     return out as T;
@@ -74,15 +69,27 @@ export function sanitizeSettings<T>(value: T): T {
   return value;
 }
 
-function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`;
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function stableStringifyWith(value: unknown, compare: (a: string, b: string) => number): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringifyWith(item, compare)).join(',')}]`;
   if (value && typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>)
       .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b));
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(',')}}`;
+      .sort(([a], [b]) => compare(a, b));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringifyWith(item, compare)}`).join(',')}}`;
   }
   return JSON.stringify(value) ?? 'null';
+}
+
+/** 键按 UTF-16 code unit 排序，保证同一份数据在不同语言环境得到相同校验和 */
+function stableStringify(value: unknown): string {
+  return stableStringifyWith(value, compareCodeUnits);
+}
+
+/** 兼容旧版本用 localeCompare 生成的校验和，仅用于导入时复核 */
+function legacyStableStringify(value: unknown): string {
+  return stableStringifyWith(value, (a, b) => a.localeCompare(b));
 }
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -175,17 +182,36 @@ export interface ParsedDataPackage {
 export async function parseDataPackage(text: string): Promise<ParsedDataPackage> {
   try {
     const raw = JSON.parse(text) as unknown;
-    if (!raw || typeof raw !== 'object') return { pkg: null, error: 'invalid-json' };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { pkg: null, error: 'invalid-json' };
     const obj = raw as Record<string, unknown>;
-    const manifest = obj.manifest as Record<string, unknown> | undefined;
-    const settings = obj.settings as Record<string, unknown> | undefined;
+    const manifest = obj.manifest && typeof obj.manifest === 'object' && !Array.isArray(obj.manifest)
+      ? (obj.manifest as Record<string, unknown>)
+      : undefined;
+    const settings = obj.settings;
     if (!manifest || manifest.schema !== DATA_PACKAGE_SCHEMA) return { pkg: null, error: 'unsupported-schema' };
-    if (!settings || typeof settings !== 'object') return { pkg: null, error: 'missing-settings' };
+    if (typeof manifest.formatVersion !== 'number' || !Number.isInteger(manifest.formatVersion) || manifest.formatVersion < 1 || manifest.formatVersion > DATA_PACKAGE_VERSION) {
+      return { pkg: null, error: 'unsupported-version' };
+    }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { pkg: null, error: 'missing-settings' };
     if (typeof manifest.checksum !== 'string') return { pkg: null, error: 'missing-checksum' };
-    const assets = obj.assets && typeof obj.assets === 'object' ? (obj.assets as Record<string, string>) : {};
-    const expected = await sha256Hex(stableStringify({ settings, assets }));
-    if (expected !== manifest.checksum) return { pkg: null, error: 'checksum-mismatch' };
-    return { pkg: { manifest: manifest as unknown as DataPackageManifest, settings, assets: obj.assets ? assets : undefined } };
+    let assets: Record<string, string> = {};
+    if (obj.assets !== undefined) {
+      if (!obj.assets || typeof obj.assets !== 'object' || Array.isArray(obj.assets)) {
+        return { pkg: null, error: 'invalid-assets' };
+      }
+      const assetEntries = Object.entries(obj.assets as Record<string, unknown>);
+      if (assetEntries.some(([key, value]) => UNSAFE_KEYS.has(key) || typeof value !== 'string')) {
+        return { pkg: null, error: 'invalid-assets' };
+      }
+      assets = Object.fromEntries(assetEntries) as Record<string, string>;
+    }
+    const payload = { settings: settings as Record<string, unknown>, assets };
+    const expected = await sha256Hex(stableStringify(payload));
+    if (expected !== manifest.checksum) {
+      const legacy = await sha256Hex(legacyStableStringify(payload));
+      if (legacy !== manifest.checksum) return { pkg: null, error: 'checksum-mismatch' };
+    }
+    return { pkg: { manifest: manifest as unknown as DataPackageManifest, settings: settings as Record<string, unknown>, assets: obj.assets ? assets : undefined } };
   } catch {
     return { pkg: null, error: 'invalid-json' };
   }
@@ -265,16 +291,26 @@ export async function readStorageQuota(): Promise<StorageQuota> {
 async function openMediaDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return null;
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null): void => {
+      if (settled) {
+        // 已经因错误/阻塞返回过，晚到的连接要立即关掉，避免泄漏
+        db?.close();
+        return;
+      }
+      settled = true;
+      resolve(db);
+    };
     try {
       const request = indexedDB.open('liquidglass-media', 1);
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains('backgrounds')) request.result.createObjectStore('backgrounds');
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-      request.onblocked = () => resolve(null);
+      request.onsuccess = () => finish(request.result);
+      request.onerror = () => finish(null);
+      request.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -319,15 +355,28 @@ export async function gcOrphanVideoAssets(state: AppSettings): Promise<number> {
   const db = await openMediaDb();
   if (!db) return 0;
   try {
+    let committed = false;
     await new Promise<void>((resolve) => {
       const tx = db.transaction('backgrounds', 'readwrite');
       const store = tx.objectStore('backgrounds');
-      orphans.forEach((key) => store.delete(key));
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        committed = true;
+        resolve();
+      };
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();
+      try {
+        orphans.forEach((key) => store.delete(key));
+      } catch {
+        try {
+          tx.abort();
+        } catch {
+          // 事务已结束时无需再中止
+        }
+        resolve();
+      }
     });
-    return orphans.length;
+    return committed ? orphans.length : 0;
   } catch {
     return 0;
   } finally {

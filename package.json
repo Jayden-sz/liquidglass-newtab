@@ -1,7 +1,7 @@
 {
   "name": "liquidglass-newtab",
   "private": true,
-  "version": "2.1.1",
+  "version": "2.1.2",
   "type": "module",
   "description": "LiquidGlass NewTab — 液态玻璃新标签页（Manifest V3）",
   "author": "云绵 lwx",

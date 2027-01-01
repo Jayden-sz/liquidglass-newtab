@@ -46,11 +46,21 @@ function activateViaChrome(tabId: number): Promise<void> {
   });
 }
 
+function isWebUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export async function openUrlsInTabs(
   urls: string[],
   options: { activeFirst?: boolean } = {},
 ): Promise<OpenTabsResult> {
-  const unique = [...new Set(urls.filter(Boolean))];
+  const unique = [...new Set(urls.filter(isWebUrl))];
   const activeFirst = options.activeFirst !== false;
   let opened = 0;
   let failed = 0;
@@ -77,9 +87,18 @@ export async function openUrlsInTabs(
 
   for (let index = 0; index < unique.length; index += 1) {
     try {
-      const popup = window.open(unique[index], '_blank', 'noopener,noreferrer');
-      if (popup) opened += 1;
-      else failed += 1;
+      // 先不带 noopener 打开以取得窗口句柄判断是否被拦截，再立刻切断 opener
+      const popup = window.open(unique[index], '_blank');
+      if (popup) {
+        try {
+          popup.opener = null;
+        } catch {
+          // 跨源窗口可能拒绝修改 opener，不影响已经带 noreferrer 的页面隔离
+        }
+        opened += 1;
+      } else {
+        failed += 1;
+      }
     } catch {
       failed += 1;
     }
