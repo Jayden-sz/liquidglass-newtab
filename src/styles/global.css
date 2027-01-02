@@ -516,7 +516,7 @@ input[type='range']:active::-webkit-slider-thumb {
   transform: scale(1.18);
 }
 
-/* 音乐卡：黑胶只在播放时转，暂停会停在当前角度；均衡器同理 */
+/* 音乐卡：黑胶只在播放时转，暂停会停在当前角度；频谱由实时分析器直接写 transform */
 @keyframes lg-vinyl-spin {
   to {
     transform: rotate(360deg);
@@ -533,31 +533,21 @@ input[type='range']:active::-webkit-slider-thumb {
   animation-play-state: running;
 }
 
-@keyframes lg-eq-bounce {
-  0%,
-  100% {
-    transform: scaleY(0.35);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
 .lg-eq span {
   display: block;
-  width: 2px;
-  height: 11px;
+  width: 2.5px;
+  height: 16px;
   border-radius: 999px;
   transform-origin: bottom;
-  background: linear-gradient(180deg, #f3dca8, #e4b863);
-  opacity: 0.45;
-  animation: lg-eq-bounce 900ms ease-in-out infinite;
-  animation-play-state: paused;
+  background: linear-gradient(180deg, #f7e4bd, #e4b863);
+  opacity: 0.4;
+  transition: transform 90ms linear, opacity 240ms ease;
+  will-change: transform;
 }
 
 .lg-eq[data-on='true'] span {
-  animation-play-state: running;
-  opacity: 0.85;
+  opacity: 0.95;
+  box-shadow: 0 0 6px rgba(228, 184, 99, 0.28);
 }
 
 /* 减少动态效果：所有装饰动画降级为静态 */
@@ -571,6 +561,9 @@ input[type='range']:active::-webkit-slider-thumb {
   .lg-music-disc,
   .lg-eq span {
     animation: none !important;
+  }
+  .lg-eq span {
+    transition: none !important;
   }
 }
 

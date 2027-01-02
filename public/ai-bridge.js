@@ -308,6 +308,52 @@
     return false;
   }
 
+  const DEFAULT_IMAGE_WAIT_BY_TARGET = { deepseek: 5000 };
+  const IMAGE_WAIT_MIN = 0;
+  const IMAGE_WAIT_MAX = 15000;
+
+  function resolveImageWaitMs(pending) {
+    const rawWait = pending ? pending.imageWaitMs : undefined;
+    if (rawWait !== undefined && rawWait !== null && rawWait !== '') {
+      const explicit = Number(rawWait);
+      if (Number.isFinite(explicit) && explicit >= 0) {
+        return Math.min(IMAGE_WAIT_MAX, Math.max(IMAGE_WAIT_MIN, Math.round(explicit)));
+      }
+    }
+    return DEFAULT_IMAGE_WAIT_BY_TARGET[target] || 2800;
+  }
+
+  /** 上传中常见标记；只收窄到进度条和明确的上传类名，避免把页面加载动画当上传 */
+  function uploadBusy() {
+    const selectors = [
+      '[role="progressbar"]',
+      '[data-uploading="true"]',
+      '[class*="uploading"]',
+      '[class*="upload-progress"]',
+      '[class*="attachment"][class*="loading"]',
+    ];
+    return selectors.some((selector) =>
+      Array.from(document.querySelectorAll(selector)).some((node) => visible(node)),
+    );
+  }
+
+  async function waitForUploadSettled(settleUntil, extraGrace = 1800) {
+    const hardEnd = settleUntil + extraGrace;
+    while (Date.now() < settleUntil || (Date.now() < hardEnd && uploadBusy())) {
+      await sleep(120);
+    }
+  }
+
+  async function waitForSendButton(input, timeout = 3500) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const button = findSendButton(input);
+      if (button || !uploadBusy()) return button;
+      await sleep(120);
+    }
+    return findSendButton(input);
+  }
+
   function findFileInput() {
     const inputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(
       (node) => !node.disabled,
@@ -392,10 +438,14 @@
       input = findInput() || input;
     }
 
+    let imageSettleUntil = 0;
     if (pending.image && pending.image.dataUrl) {
       try {
         const file = await dataUrlToFile(pending.image.dataUrl, pending.image.name, pending.image.type);
         await attachImage(input, file);
+        const waitMs = resolveImageWaitMs(pending);
+        // 预览出现只代表前端接住文件；DeepSeek 等站点还要把文件传完才能发送
+        imageSettleUntil = Date.now() + waitMs;
       } catch {
         /* 图片失败时仍然发送文字 */
       }
@@ -408,7 +458,11 @@
       await sleep(180);
     }
 
-    const button = findSendButton(input);
+    if (imageSettleUntil > 0) {
+      await waitForUploadSettled(imageSettleUntil);
+    }
+
+    const button = await waitForSendButton(input);
     if (button) click(button);
     else pressEnter(input);
 

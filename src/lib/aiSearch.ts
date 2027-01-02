@@ -13,7 +13,25 @@ export interface AiPending {
   target: AiTarget;
   query: string;
   image: SearchImage | null;
+  /** 图片附加后等待上传稳定的毫秒数；由目标站点决定，DeepSeek 默认 5 秒 */
+  imageWaitMs?: number;
   createdAt: number;
+}
+
+/** 各 AI 网页端附加图片后的默认等待时长：上传预览出现不等于文件已传完 */
+export const AI_IMAGE_UPLOAD_WAIT_MS: Record<AiTarget, number> = {
+  deepseek: 5000,
+  doubao: 3000,
+  'doubao-work': 3000,
+  wenxin: 2800,
+  yuanbao: 3000,
+  kimi: 3000,
+  qianwen: 3000,
+};
+
+export function imageUploadWaitMs(target: AiTarget, hasImage: boolean): number {
+  if (!hasImage) return 0;
+  return AI_IMAGE_UPLOAD_WAIT_MS[target] ?? 2800;
 }
 
 function createPendingId(target: AiTarget): string {
@@ -50,7 +68,14 @@ export async function openAiTargets(
 
   for (const target of list) {
     const id = createPendingId(target);
-    pendings[`${AI_PENDING_PREFIX}${id}`] = { id, target, query, image, createdAt };
+    pendings[`${AI_PENDING_PREFIX}${id}`] = {
+      id,
+      target,
+      query,
+      image,
+      imageWaitMs: imageUploadWaitMs(target, Boolean(image)),
+      createdAt,
+    };
     urls.push(pendingUrl(target, id));
   }
 

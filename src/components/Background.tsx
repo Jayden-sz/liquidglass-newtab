@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
+import { useMusicStore } from '../store/useMusicStore';
 import { glassForLuminance } from '../lib/image';
 import { getBackgroundVideo } from '../lib/videoStore';
 import { paintCover, setBackdropSource } from '../lib/backdrop';
@@ -51,6 +52,9 @@ export function Background() {
     () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
   );
   const pushToast = useAppStore((state) => state.pushToast);
+  const musicPlaying = useMusicStore((state) => state.playing);
+  const silencedByMusic = bg.muteWallpaperOnMusic && musicPlaying;
+  const videoAudible = bg.videoSound && !silencedByMusic;
   const isImage = bg.mode === 'image' && bg.image;
   const isVideo = bg.mode === 'video';
   const preset = !isImage && !isVideo ? presetById(bg.preset) : null;
@@ -81,8 +85,8 @@ export function Background() {
   useEffect(() => {
     const node = videoRef.current;
     if (!node) return;
-    node.muted = pageHidden || !bg.videoSound || mutedByPolicy;
-    if (pageHidden || !bg.videoSound) return;
+    node.muted = pageHidden || !videoAudible || mutedByPolicy;
+    if (pageHidden || !videoAudible) return;
     void node.play().catch(() => {
       node.muted = true;
       setMutedByPolicy(true);
@@ -92,7 +96,7 @@ export function Background() {
         tone: 'info',
       });
     });
-  }, [bg.videoSound, bg.videoId, mutedByPolicy, pageHidden, pushToast, videoUrl]);
+  }, [videoAudible, bg.videoSound, bg.muteWallpaperOnMusic, silencedByMusic, bg.videoId, mutedByPolicy, pageHidden, pushToast, videoUrl]);
 
   useEffect(() => {
     const syncVisibility = () => setPageHidden(document.visibilityState === 'hidden');
@@ -197,12 +201,13 @@ export function Background() {
               poster={bg.videoPoster ?? undefined}
               autoPlay
               loop
-              muted={!bg.videoSound || mutedByPolicy || pageHidden}
+              muted={!videoAudible || mutedByPolicy || pageHidden}
               playsInline
               disablePictureInPicture
               preload="auto"
               onError={() => setVideoUrl(null)}
               data-lg-wallpaper="true"
+              data-wallpaper-silenced-by-music={silencedByMusic ? 'true' : 'false'}
               data-video-deferred={deferActive ? 'true' : 'false'}
             />
           )}

@@ -11,6 +11,7 @@ const bundles = [
   { entry: 'flow.test.ts', out: 'flow.test.mjs' },
   { entry: 'engine.test.ts', out: 'engine.test.mjs' },
   { entry: 'store.test.ts', out: 'store.test.mjs' },
+  { entry: 'music.test.ts', out: 'music.test.mjs' },
 ];
 
 try {

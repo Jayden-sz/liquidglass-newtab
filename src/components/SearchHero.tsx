@@ -578,7 +578,7 @@ export function SearchHero() {
           finishAiSend();
           pushToast({
             title: `已在新标签页打开 ${aiTargetName(aiTarget)}`,
-            detail: '图片与提示词已交给新会话',
+            detail: activeImage ? '图片上传完成后会连同提示词自动发送' : '图片与提示词已交给新会话',
             tone: 'ok',
           });
         } else {

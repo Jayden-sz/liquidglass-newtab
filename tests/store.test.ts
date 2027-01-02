@@ -5,14 +5,22 @@ test('store guards imported space settings, clears all background metadata, and 
   const g = globalThis as unknown as Record<string, unknown>;
   const previousWindow = g.window;
   const storage = new Map<string, string>();
+  const windowTimers = new Set<ReturnType<typeof setTimeout>>();
   g.window = {
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key),
     },
-    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
-    clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = setTimeout(fn, ms);
+      windowTimers.add(id);
+      return id;
+    },
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => {
+      windowTimers.delete(id);
+      clearTimeout(id);
+    },
     dispatchEvent: () => true,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -23,6 +31,7 @@ test('store guards imported space settings, clears all background metadata, and 
     // 让 persist 的异步读档在 window 仍存在时完成
     await new Promise((resolve) => setTimeout(resolve, 0));
     const initial = useAppStore.getState();
+    assert.equal(initial.bg.muteWallpaperOnMusic, true);
     useAppStore.setState({
       hydrated: true,
       deepseek: { ...initial.deepseek, apiKey: 'sk-local', baseUrl: 'https://api.deepseek.com' },
@@ -67,6 +76,8 @@ test('store guards imported space settings, clears all background metadata, and 
     assert.equal(imported.weather.lon, null);
     assert.equal(imported.deepseek.baseUrl, 'https://api.deepseek.com');
     assert.equal(imported.deepseek.apiKey, 'sk-local');
+    // 旧空间数据没有这个字段时按默认开启补齐
+    assert.equal(imported.bg.muteWallpaperOnMusic, true);
 
     const beforeClear = useAppStore.getState();
     const image = { id: 'i1', name: 'wall.png', thumb: 'data:image/png;base64,AA==', luminance: 0.3, accent: '#112233' };
@@ -121,11 +132,36 @@ test('store guards imported space settings, clears all background metadata, and 
     assert.equal(useAppStore.getState().bg.mode, 'mesh');
     useAppStore.getState().redo();
     assert.equal(useAppStore.getState().bg.mode, 'image');
+    // 静音壁纸开关同样可撤销，且不会被旧数据里的非法值破坏
+    useAppStore.getState().setBackground({ muteWallpaperOnMusic: false });
+    assert.equal(useAppStore.getState().bg.muteWallpaperOnMusic, false);
+    useAppStore.getState().undo();
+    assert.equal(useAppStore.getState().bg.muteWallpaperOnMusic, true);
+
+    // 音乐运行时状态不进持久化，清空曲库会同时停掉播放状态
+    const { useMusicStore } = await import('../src/store/useMusicStore');
+    assert.equal(useMusicStore.getState().playing, false);
+    useMusicStore.getState().setPlaying(true);
+    assert.equal(useMusicStore.getState().playing, true);
+    const partial = useMusicStore.persist.getOptions().partialize?.(useMusicStore.getState()) as
+      | Record<string, unknown>
+      | undefined;
+    assert.equal(Boolean(partial && 'playing' in partial), false);
+    await useMusicStore.getState().clear();
+    assert.equal(useMusicStore.getState().playing, false);
     const store = useAppStore.getState();
     store.toasts.forEach((toast) => store.dismissToast(toast.id));
+    // 历史记录有 520ms 的合并提交定时器；等它落完再把 persist 写入 flush 掉，避免测试结束后碰已恢复的 window
+    await new Promise((resolve) => setTimeout(resolve, 620));
+    const late = useAppStore.getState();
+    late.toasts.forEach((toast) => late.dismissToast(toast.id));
     storageFlush();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    storageFlush();
   } finally {
+    // 测试替身恢复前清掉所有仍由假 window 排队的定时器，避免回调在无 window 环境下触发
+    windowTimers.forEach((id) => clearTimeout(id));
+    windowTimers.clear();
     if (previousWindow === undefined) delete g.window;
     else g.window = previousWindow;
   }

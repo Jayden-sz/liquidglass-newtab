@@ -210,6 +210,8 @@ export interface AppSettings {
     videoLuminance: number;
     /** 视频是否播放声音；浏览器允许自动播放静音视频，有声需要站点互动 */
     videoSound: boolean;
+    /** 音乐卡片播放时自动静音视频壁纸，避免和音乐同时出声 */
+    muteWallpaperOnMusic: boolean;
     /** 性能模式：启动时先显示静态启动图，延迟后再加载播放视频 */
     videoDeferred: boolean;
     videoDeferredDelay: number;
@@ -799,6 +801,7 @@ function repairAppSettings(raw: unknown, base: AppSettings): AppSettings {
     videoPoster: typeof bgRaw.videoPoster === 'string' ? bgRaw.videoPoster : null,
     videoLuminance: num(bgRaw.videoLuminance, base.bg.videoLuminance, 0, 1),
     videoSound: bool(bgRaw.videoSound, base.bg.videoSound),
+    muteWallpaperOnMusic: bool(bgRaw.muteWallpaperOnMusic, base.bg.muteWallpaperOnMusic),
     videoDeferred: bool(bgRaw.videoDeferred, base.bg.videoDeferred),
     videoDeferredDelay: Math.round(num(bgRaw.videoDeferredDelay, base.bg.videoDeferredDelay, 1, 60)),
     videoDeferredImage: typeof bgRaw.videoDeferredImage === 'string' && bgRaw.videoDeferredImage ? bgRaw.videoDeferredImage : null,
@@ -1114,6 +1117,7 @@ const initialSettings: AppSettings = {
     videoPoster: null,
     videoLuminance: 0.16,
     videoSound: false,
+    muteWallpaperOnMusic: true,
     videoDeferred: false,
     videoDeferredDelay: 10,
     videoDeferredImage: null,
@@ -2586,6 +2590,7 @@ export const useAppStore = create<AppSettings & UiState & Actions>()(
         }
         bg.schedule = { ...DEFAULT_SCHEDULE, ...(bg.schedule ?? {}) };
         if (typeof bg.videoSound !== 'boolean') bg.videoSound = false;
+        if (typeof bg.muteWallpaperOnMusic !== 'boolean') bg.muteWallpaperOnMusic = true;
         if (typeof bg.videoDeferred !== 'boolean') bg.videoDeferred = false;
         if (!Number.isFinite(Number(bg.videoDeferredDelay))) bg.videoDeferredDelay = 10;
         bg.videoDeferredDelay = Math.min(60, Math.max(1, Math.round(Number(bg.videoDeferredDelay))));
@@ -2829,6 +2834,7 @@ const HISTORY_BG_KEYS = [
   'carousel',
   'preset',
   'videoSound',
+  'muteWallpaperOnMusic',
   'videoDeferred',
   'videoDeferredDelay',
   'videoDeferredImage',

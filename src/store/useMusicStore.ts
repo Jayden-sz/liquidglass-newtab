@@ -33,6 +33,8 @@ interface MusicState {
   style: PlayerStyle;
   mode: PlayMode;
   volume: number;
+  /** 运行时播放状态：不持久化，供动态壁纸静音和全局空格键读取 */
+  playing: boolean;
 }
 
 interface MusicActions {
@@ -43,6 +45,7 @@ interface MusicActions {
   setStyle: (style: PlayerStyle) => void;
   setMode: (mode: PlayMode) => void;
   setVolume: (volume: number) => void;
+  setPlaying: (playing: boolean) => void;
   updateTrack: (id: string, patch: Partial<Omit<MusicTrack, 'id'>>) => void;
 }
 
@@ -60,6 +63,7 @@ export const useMusicStore = create<MusicState & MusicActions>()(
       style: 'stage',
       mode: 'order',
       volume: 0.82,
+      playing: false,
 
       addFiles: async (input) => {
         const files = Array.from(input).filter(isMusicFile);
@@ -130,22 +134,25 @@ export const useMusicStore = create<MusicState & MusicActions>()(
         await deleteTrackData(id).catch(() => undefined);
         set((current) => {
           const tracks = current.tracks.filter((track) => track.id !== id);
+          const currentRemoved = current.currentId === id;
           return {
             tracks,
-            currentId: current.currentId === id ? (tracks[0]?.id ?? null) : current.currentId,
+            currentId: currentRemoved ? (tracks[0]?.id ?? null) : current.currentId,
+            playing: tracks.length === 0 ? false : current.playing,
           };
         });
       },
 
       clear: async () => {
         await clearMusicData().catch(() => undefined);
-        set({ tracks: [], currentId: null });
+        set({ tracks: [], currentId: null, playing: false });
       },
 
       setCurrent: (id) => set({ currentId: id }),
       setStyle: (style) => set({ style }),
       setMode: (mode) => set({ mode }),
       setVolume: (volume) => set({ volume: Math.min(1, Math.max(0, volume)) }),
+      setPlaying: (playing) => set({ playing: Boolean(playing) }),
       updateTrack: (id, patch) =>
         set((current) => ({
           tracks: current.tracks.map((track) => (track.id === id ? { ...track, ...patch } : track)),
@@ -170,6 +177,7 @@ export const useMusicStore = create<MusicState & MusicActions>()(
           style: styles.includes(raw.style as PlayerStyle) ? (raw.style as PlayerStyle) : 'stage',
           mode: modes.includes(raw.mode as PlayMode) ? (raw.mode as PlayMode) : 'order',
           volume: Number.isFinite(raw.volume) ? Math.min(1, Math.max(0, Number(raw.volume))) : 0.82,
+          playing: false,
         } as MusicState;
       },
       partialize: (state) => ({

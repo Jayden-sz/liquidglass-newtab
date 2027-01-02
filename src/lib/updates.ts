@@ -3,7 +3,7 @@
 export const RELEASE_REPO = 'Jayden-sz/liquidglass-newtab';
 export const RELEASES_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`;
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
-export const FALLBACK_VERSION = '2.1.2';
+export const FALLBACK_VERSION = '2.1.3';
 export const RELEASE_DOWNLOAD_NAME = 'dist.zip';
 const CHECK_TIMEOUT_MS = 9000;
 

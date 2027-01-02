@@ -870,7 +870,7 @@ export function SettingsSheet() {
                                 {bg.mode === 'video' && (
                                   <p className="text-[10.5px] leading-relaxed text-[rgb(var(--lg-fg-rgb)/0.55)]">
                                     {bg.videoName
-                                      ? `正在播放 ${bg.videoName} · 循环 · ${bg.videoSound ? '有声' : '静音'} · 只存本机 IndexedDB；亮度 ${(bg.videoLuminance * 100).toFixed(0)}%`
+                                      ? `正在播放 ${bg.videoName} · 循环 · ${bg.videoSound ? (bg.muteWallpaperOnMusic ? '有声（音乐播放时自动静音）' : '有声') : '静音'} · 只存本机 IndexedDB；亮度 ${(bg.videoLuminance * 100).toFixed(0)}%`
                                       : '选择 MP4 / WebM / MOV 视频（最大 120MB），会自动抽首帧并循环播放。'}
                                   </p>
                                 )}
@@ -880,6 +880,13 @@ export function SettingsSheet() {
                                     checked={bg.videoSound}
                                     onChange={(value) => setBackground({ videoSound: value })}
                                     label="视频壁纸播放声音"
+                                  />
+                                </Row>
+                                <Row label="播放音乐时静音壁纸" hint="音乐卡片正在播放时，自动静音动态壁纸，避免两路声音叠在一起；关闭后壁纸按上面的开关原样播放。">
+                                  <Toggle
+                                    checked={bg.muteWallpaperOnMusic}
+                                    onChange={(value) => setBackground({ muteWallpaperOnMusic: value })}
+                                    label="播放音乐时自动静音动态壁纸"
                                   />
                                 </Row>
 

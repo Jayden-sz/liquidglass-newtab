@@ -13,6 +13,7 @@ import { WelcomeDialog } from './components/WelcomeDialog';
 import { ReminderLayer } from './components/ReminderLayer';
 import { FocusCelebration } from './components/FocusCelebration';
 import { useAppStore } from './store/useAppStore';
+import { useMusicStore } from './store/useMusicStore';
 import { useHistoryStore } from './store/useHistoryStore';
 import { useConfirm } from './components/ConfirmDialog';
 import { glassForLuminance } from './lib/image';
@@ -263,6 +264,19 @@ export default function App() {
       if (editable) return;
       if (modalOpen || state.settingsOpen || state.cardSettingsOpen) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+
+      // 主界面空格：只有音乐卡在场且曲库不为空时接管为播放/暂停；其余情况保留页面原本的空格行为
+      if (event.code === 'Space' || event.key === ' ') {
+        if (state.editMode) return;
+        if (typeof target?.closest === 'function' && target.closest('button, a, [role="button"], [role="switch"], [role="slider"], summary')) return;
+        const music = useMusicStore.getState();
+        const hasMusicCard = Boolean(document.querySelector('[data-widget="music"]'));
+        if (hasMusicCard && music.tracks.length > 0) {
+          event.preventDefault();
+          window.dispatchEvent(new CustomEvent('lg:music-toggle'));
+        }
+        return;
+      }
 
       if (event.key === 'Escape') {
         if (state.zen) {
